@@ -1,5 +1,5 @@
 import { Navigate, useLocation } from "react-router-dom";
-import { getToken, remove } from "../utils/token";
+import { getAuthSessionVersion, getToken, remove } from "../utils/token";
 import { useEffect, useState } from "react";
 import api from "../api/axios";
 import { usePermission } from "@/context/PermissionContext";
@@ -12,19 +12,20 @@ interface Props {
   permission?: string;
 }
 
-let cachedAuth: { valid: boolean; timestamp: number } | null = null;
+let cachedAuth: { valid: boolean; timestamp: number; sessionVersion: number } | null = null;
 const CACHE_TTL = 5 * 60 * 1000;
 
 export default function ProtectedRoute({ children, permission }: Props) {
   const location = useLocation();
+  const sessionVersion = getAuthSessionVersion();
   const isFromLogin = (location.state as any)?.fromLogin === true || (() => { try { return sessionStorage.getItem("justLoggedIn") === "true"; } catch { return false; } })();
 
   const [loading, setLoading] = useState(() => {
-    if (cachedAuth && Date.now() - cachedAuth.timestamp < CACHE_TTL) return false;
+    if (cachedAuth && cachedAuth.sessionVersion === sessionVersion && Date.now() - cachedAuth.timestamp < CACHE_TTL) return false;
     return true;
   });
   const [valid, setValid] = useState(() => {
-    if (cachedAuth && Date.now() - cachedAuth.timestamp < CACHE_TTL) return cachedAuth.valid;
+    if (cachedAuth && cachedAuth.sessionVersion === sessionVersion && Date.now() - cachedAuth.timestamp < CACHE_TTL) return cachedAuth.valid;
     return false;
   });
   const { permissions, loading: permissionsLoading, can, error, refetch } = usePermission();
@@ -41,22 +42,22 @@ export default function ProtectedRoute({ children, permission }: Props) {
 
   useEffect(() => {
     // If we have fresh cache, revalidate in background without blocking UI
-    if (cachedAuth && Date.now() - cachedAuth.timestamp < CACHE_TTL) {
+    if (cachedAuth && cachedAuth.sessionVersion === sessionVersion && Date.now() - cachedAuth.timestamp < CACHE_TTL) {
       const token = getToken();
       if (!token) {
-        cachedAuth = { valid: false, timestamp: Date.now() };
+        cachedAuth = { valid: false, timestamp: Date.now(), sessionVersion };
         setValid(false);
         return;
       }
       // Background revalidation — only clear the token on actual 401,
       // not on transient failures (Render cold-start, network blips).
       api.get("/auth/me").then(() => {
-        cachedAuth = { valid: true, timestamp: Date.now() };
+        cachedAuth = { valid: true, timestamp: Date.now(), sessionVersion };
         setValid(true);
       }).catch((err) => {
         if (err?.response?.status === 401) {
           remove();
-          cachedAuth = { valid: false, timestamp: Date.now() };
+          cachedAuth = { valid: false, timestamp: Date.now(), sessionVersion };
           setValid(false);
         }
         // For non-401 errors (timeout, network, 5xx) keep the cached
@@ -69,24 +70,24 @@ export default function ProtectedRoute({ children, permission }: Props) {
     const checkToken = async () => {
       const token = getToken();
       if (!token) {
-        cachedAuth = { valid: false, timestamp: Date.now() };
+        cachedAuth = { valid: false, timestamp: Date.now(), sessionVersion };
         setValid(false);
         setLoading(false);
         return;
       }
       try {
         await api.get("/auth/me");
-        cachedAuth = { valid: true, timestamp: Date.now() };
+        cachedAuth = { valid: true, timestamp: Date.now(), sessionVersion };
         setValid(true);
       } catch (error) {
         if (error?.response?.status === 401) {
           remove();
-          cachedAuth = { valid: false, timestamp: Date.now() };
+          cachedAuth = { valid: false, timestamp: Date.now(), sessionVersion };
           setValid(false);
         } else {
           // Transient failure (cold-start, timeout, network) — keep
           // the session alive so the user can interact with the app.
-          cachedAuth = { valid: true, timestamp: Date.now() };
+          cachedAuth = { valid: true, timestamp: Date.now(), sessionVersion };
           setValid(true);
         }
       }

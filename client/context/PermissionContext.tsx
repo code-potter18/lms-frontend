@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from "react";
 import api from "@/api/axios";
-import { getToken } from "@/utils/token";
+import { getToken, getUser } from "@/utils/token";
 
 interface PermissionContextType {
   permissions: string[];
@@ -24,6 +24,14 @@ export function PermissionProvider({ children }: { children: ReactNode }) {
     const token = getToken();
     if (!token) {
       setPermissions([]);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    const user = getUser();
+    if (String(user?.role_type || user?.role || "").toUpperCase() === "PATIENT") {
+      setPermissions([]);
+      setError(null);
       setLoading(false);
       return;
     }

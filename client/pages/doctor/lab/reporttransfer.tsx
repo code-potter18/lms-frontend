@@ -20,7 +20,7 @@ import {
   resolveStandardParameterRefRange,
   formatGenderReferenceRange,
 } from "@/utils/labReportPdf";
-import { labReportApi, LabReportRecord } from "@/api/labReport.api";
+import { labReportApi, LabReportEmailDeliveryStatus, LabReportRecord } from "@/api/labReport.api";
 import { labOrderApi, labOrderItemApi, LabOrderRecord, LabOrderItemRecord } from "@/api/labOrder.api";
 import { patientApi, PatientRecord } from "@/api/patient.api";
 
@@ -48,7 +48,7 @@ export interface TransferItem {
   doctorEmail: string;
   testProfile: string;
   recipient: string;
-  channel: "EMR / Doctor" | "Patient SMS / WhatsApp" | "Email PDF" | "ICU / Ward";
+  channel: "EMR / Doctor" | "Patient Portal" | "Email PDF" | "ICU / Ward";
   dispatchedAt: string;
   status: "DELIVERED" | "SENT" | "QUEUED" | "FAILED";
   ackDetails?: string;
@@ -404,8 +404,8 @@ export default function ReportTransfer() {
 
         const dispatchId = `DSP-${9000 + idx + 1}`;
         const recipient = rep.delivered_to || `${doctorName} (Internal Medicine)`;
-        const channel: "EMR / Doctor" | "Patient SMS / WhatsApp" | "Email PDF" | "ICU / Ward" =
-          rep.delivered_to?.includes("Patient") ? "Patient SMS / WhatsApp" : "EMR / Doctor";
+        const channel: "EMR / Doctor" | "Patient Portal" | "Email PDF" | "ICU / Ward" =
+          rep.delivered_to?.includes("Patient") ? "Patient Portal" : "EMR / Doctor";
 
         let parsedMeta: any = null;
         if (rep.report_comment) {
@@ -443,7 +443,7 @@ export default function ReportTransfer() {
             patient?.patient_photo_url ||
             (patient as any)?.avatar ||
             undefined,
-          patientEmail: patient?.patient_email || `${patientName.toLowerCase().replace(/\s+/g, ".")}@email.com`,
+          patientEmail: patient?.patient_email || "",
           doctorName,
           doctorEmail,
           testProfile,
@@ -528,7 +528,7 @@ export default function ReportTransfer() {
             patient?.patient_photo_url ||
             (patient as any)?.avatar ||
             undefined,
-          patientEmail: patient?.patient_email || `${patientName.toLowerCase().replace(/\s+/g, ".")}@email.com`,
+          patientEmail: patient?.patient_email || "",
           doctorName,
           doctorEmail,
           testProfile,
@@ -669,16 +669,60 @@ export default function ReportTransfer() {
   // Forward Screen Recipient Controls
   const [sendToPatient, setSendToPatient] = useState(true);
   const [sendToDoctor, setSendToDoctor] = useState(true);
-  const [additionalEmailInput, setAdditionalEmailInput] = useState("");
-  const [additionalRecipients, setAdditionalRecipients] = useState<string[]>([]);
+  const [sendToEmail, setSendToEmail] = useState(true);
+  const [emailConsentConfirmed, setEmailConsentConfirmed] = useState(false);
+  const [registeredEmail, setRegisteredEmail] = useState<string | null>(null);
+  const [emailInput, setEmailInput] = useState("");
+  const [emailConfigured, setEmailConfigured] = useState(false);
+  const [emailConfigurationMessage, setEmailConfigurationMessage] = useState<string | null>(null);
+  const [emailStatus, setEmailStatus] = useState<LabReportEmailDeliveryStatus>({
+    status: "PENDING",
+    updatedAt: new Date().toISOString(),
+  });
+  const [emailLoading, setEmailLoading] = useState(false);
+  const [emailLoadError, setEmailLoadError] = useState<string | null>(null);
+  const [isEmailSending, setIsEmailSending] = useState(false);
+  const [isEmailUpdating, setIsEmailUpdating] = useState(false);
+
+  const loadEmailRecipient = useCallback(async (transfer: TransferItem) => {
+    setRegisteredEmail(null);
+    setEmailInput("");
+    setEmailConfigured(false);
+    setEmailConfigurationMessage(null);
+    setEmailLoadError(null);
+    setEmailStatus({ status: "PENDING", updatedAt: new Date().toISOString() });
+    if (transfer.id.startsWith("tx-") || transfer.id.startsWith("item-")) {
+      setEmailLoadError("Email delivery is available only for a saved lab report.");
+      return;
+    }
+
+    try {
+      setEmailLoading(true);
+      const { data } = await labReportApi.getEmailRecipient(transfer.id);
+      setRegisteredEmail(data.data.emailAddress);
+      setEmailInput(data.data.emailAddress ?? "");
+      setEmailConfigured(data.data.configured);
+      setEmailConfigurationMessage(data.data.configurationMessage);
+      setEmailLoadError(data.data.recipientError);
+      setEmailStatus(data.data.status);
+      setEmailConsentConfirmed(data.data.consented);
+    } catch (error: any) {
+      setEmailLoadError(
+        error?.response?.data?.message || "Could not load the patient's registered email for this report.",
+      );
+    } finally {
+      setEmailLoading(false);
+    }
+  }, []);
 
   const handleOpenForward = (transfer: TransferItem) => {
     setSelectedTransfer(transfer);
     setSendToPatient(true);
     setSendToDoctor(true);
-    setAdditionalEmailInput("");
-    setAdditionalRecipients([]);
+    setSendToEmail(true);
+    setEmailConsentConfirmed(false);
     setViewMode("forward");
+    void loadEmailRecipient(transfer);
   };
 
   const handleOpenPreview = (
@@ -692,39 +736,109 @@ export default function ReportTransfer() {
     setViewMode("preview");
   };
 
-  const handleAddAdditionalRecipient = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const trimmed = additionalEmailInput.trim();
-    if (!trimmed) return;
-    if (additionalRecipients.includes(trimmed)) {
+  const sendEmailReport = async () => {
+    if (!selectedTransfer || isEmailSending) return false;
+    if (!emailConsentConfirmed) {
       toast({
-        title: "Recipient Exists",
-        description: "This email is already in the recipient list.",
+        title: "Email Consent Required",
+        description: "Confirm that the patient has consented to receive this report by email.",
+        variant: "destructive",
       });
-      return;
+      return false;
     }
-    setAdditionalRecipients((prev) => [...prev, trimmed]);
-    setAdditionalEmailInput("");
-    toast({
-      title: "Recipient Added",
-      description: `Added ${trimmed} to report dispatch list.`,
-    });
+    if (!emailConfigured) {
+      setEmailLoadError(emailConfigurationMessage || "Email delivery is not configured on the backend.");
+      return false;
+    }
+    if (!selectedTransfer.id || selectedTransfer.id.startsWith("tx-") || selectedTransfer.id.startsWith("item-")) {
+      setEmailLoadError("Email delivery is available only for a saved lab report.");
+      return false;
+    }
+
+    setIsEmailSending(true);
+    setEmailStatus({ status: "PROCESSING", updatedAt: new Date().toISOString() });
+    setEmailLoadError(null);
+    try {
+      const { data } = await labReportApi.sendEmail(selectedTransfer.id, true);
+      setEmailStatus(data.data.status);
+      toast({
+        title: "Email Report Sent",
+        description: `The approved report was accepted for delivery to ${registeredEmail}.`,
+      });
+      return true;
+    } catch (error: any) {
+      const message =
+        error?.response?.data?.message || error?.message || "Email report send failed.";
+      setEmailLoadError(message);
+      try {
+        const { data } = await labReportApi.getEmailRecipient(selectedTransfer.id);
+        setEmailStatus(data.data.status);
+      } catch {
+        setEmailStatus({
+          status: "FAILED",
+          error: message,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      toast({
+        title: "Email Send Failed",
+        description: message,
+        variant: "destructive",
+      });
+      return false;
+    } finally {
+      setIsEmailSending(false);
+    }
   };
 
-  const handleRemoveAdditionalRecipient = (email: string) => {
-    setAdditionalRecipients((prev) => prev.filter((e) => e !== email));
+  const updatePatientEmail = async () => {
+    if (!selectedTransfer || !emailInput.trim()) return;
+    setIsEmailUpdating(true);
+    setEmailLoadError(null);
+    try {
+      await patientApi.updateEmail(selectedTransfer.patientId, emailInput.trim());
+      toast({ title: "Patient email updated", description: "The registered email is ready for report delivery." });
+      await loadEmailRecipient(selectedTransfer);
+    } catch (error: any) {
+      const message = error?.response?.data?.message || "Could not update the patient's email.";
+      setEmailLoadError(message);
+      toast({ title: "Email Update Failed", description: message, variant: "destructive" });
+    } finally {
+      setIsEmailUpdating(false);
+    }
   };
 
   const handleSendReport = async () => {
     if (!selectedTransfer) return;
-    if (!sendToPatient && !sendToDoctor && additionalRecipients.length === 0) {
+    if (!sendToPatient && !sendToDoctor && !sendToEmail) {
       toast({
         title: "No Recipients Selected",
         description:
-          "Please select at least one recipient portal or add an email address.",
+          "Please select at least one recipient.",
         variant: "destructive",
       });
       return;
+    }
+    if (sendToEmail) {
+      if (!registeredEmail || emailLoading) {
+        toast({
+          title: "Email Address Unavailable",
+          description: emailLoadError || "The registered email for this report could not be verified.",
+          variant: "destructive",
+        });
+        return;
+      }
+      if (!emailConfigured) {
+        setEmailLoadError(emailConfigurationMessage || "Email delivery is not configured on the backend.");
+        toast({
+          title: "Email Not Configured",
+          description: emailConfigurationMessage || "Configure SMTP delivery in the backend environment.",
+          variant: "destructive",
+        });
+        return;
+      }
+      const sent = await sendEmailReport();
+      if (!sent) return;
     }
 
     const nowTime = new Date().toLocaleTimeString([], {
@@ -735,14 +849,15 @@ export default function ReportTransfer() {
     const recipientList: string[] = [];
     if (sendToPatient) recipientList.push("Patient Portal");
     if (sendToDoctor) recipientList.push("Doctor Portal");
-    if (additionalRecipients.length > 0) {
-      recipientList.push(`${additionalRecipients.length} external email(s)`);
-    }
+    if (sendToEmail) recipientList.push("Patient Email");
 
     const deliveredToStr = recipientList.join(" | ") || selectedTransfer.recipient;
 
-    // Persist real transfer to database if lab_report exists
-    if (!selectedTransfer.id.startsWith("tx-") && !selectedTransfer.id.startsWith("item-")) {
+    if (
+      (sendToPatient || sendToDoctor) &&
+      !selectedTransfer.id.startsWith("tx-") &&
+      !selectedTransfer.id.startsWith("item-")
+    ) {
       try {
         await labReportApi.transfer(selectedTransfer.id, {
           delivered_to: deliveredToStr,
@@ -766,18 +881,22 @@ export default function ReportTransfer() {
         t.id === selectedTransfer.id
           ? {
               ...t,
-              status: "DELIVERED",
+              status: "SENT",
               dispatchedAt: nowTime,
-              ackDetails: "Delivered via automated portal forwarder",
+              ackDetails: sendToEmail
+                ? `Email accepted by SMTP for ${registeredEmail}`
+                : "Delivered via automated portal forwarder",
             }
           : t,
       ),
     );
 
-    toast({
-      title: "Report Forwarded Successfully",
-      description: `Report ${selectedTransfer.reportId} sent to: ${recipientList.join(", ")}.`,
-    });
+    if (recipientList.length > 0) {
+      toast({
+        title: sendToEmail ? "Report Email Sent" : "Report Forwarded Successfully",
+        description: `Report ${selectedTransfer.reportId} sent to: ${recipientList.join(", ")}.`,
+      });
+    }
 
     setViewMode("table");
   };
@@ -1579,57 +1698,97 @@ export default function ReportTransfer() {
                       </span>
                     </div>
 
-                    {/* Additional Optional Recipients Input Group */}
-                    <div className="pt-3">
-                      <label
-                        className="block text-xs font-medium text-gray-900 mb-2"
-                        htmlFor="additional-email"
-                      >
-                        Additional Recipients (Optional)
-                      </label>
-                      <form
-                        onSubmit={handleAddAdditionalRecipient}
-                        className="flex items-center gap-2"
-                      >
-                        <input
-                          value={additionalEmailInput}
-                          onChange={(e) => setAdditionalEmailInput(e.target.value)}
-                          className="block w-full rounded-lg border-gray-300 text-xs py-2.5 px-3.5 text-gray-700 placeholder-gray-400 focus:border-blue-500 focus:ring-blue-500 shadow-sm"
-                          id="additional-email"
-                          placeholder="Enter email address"
-                          type="email"
-                        />
-                        <button
-                          type="submit"
-                          className="shrink-0 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 text-xs font-semibold py-2.5 px-4 rounded-lg shadow-sm transition-colors cursor-pointer"
+                    {/* Recipient 3: Patient Email */}
+                    <div className="bg-[#f8fafc] border border-gray-100 rounded-lg p-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3.5">
+                          <input
+                            aria-label="Send to Patient Email"
+                            checked={sendToEmail}
+                            onChange={(event) => setSendToEmail(event.target.checked)}
+                            className="mt-1 h-4 w-4 rounded text-blue-600 focus:ring-blue-500 border-gray-300 cursor-pointer"
+                            type="checkbox"
+                          />
+                          <div>
+                            <h3 className="text-sm font-semibold text-gray-900">Patient Email</h3>
+                            <p className="text-xs text-gray-500 mt-1 font-mono">
+                              {emailLoading ? "Loading registered email..." : registeredEmail || "No registered email"}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wide ${
+                            emailStatus.status === "SENT"
+                              ? "bg-[#e6f8ee] text-[#16a34a]"
+                              : emailStatus.status === "FAILED" || emailStatus.status === "UNKNOWN"
+                                ? "bg-rose-100 text-rose-700"
+                                : emailStatus.status === "PROCESSING"
+                                  ? "bg-blue-100 text-blue-700"
+                                  : "bg-slate-100 text-slate-600"
+                          }`}
                         >
-                          + Add
-                        </button>
-                      </form>
-
-                      {/* Display added additional email chips */}
-                      {additionalRecipients.length > 0 && (
-                        <div className="flex flex-wrap gap-2 mt-3">
-                          {additionalRecipients.map((email) => (
-                            <span
-                              key={email}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200"
-                            >
-                              <span>{email}</span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleRemoveAdditionalRecipient(email)
-                                }
-                                className="text-blue-500 hover:text-blue-800 cursor-pointer"
-                              >
-                                ×
-                              </button>
-                            </span>
-                          ))}
+                          {isEmailSending ? "Sending" : emailStatus.status}
+                        </span>
+                      </div>
+                      {!registeredEmail && !emailLoading && (
+                        <div className="mt-3 flex flex-wrap items-end gap-2">
+                          <label className="min-w-[220px] flex-1 text-xs font-medium text-gray-700">
+                            Add registered email
+                            <input
+                              type="email"
+                              maxLength={254}
+                              value={emailInput}
+                              onChange={(event) => setEmailInput(event.target.value)}
+                              className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+                              autoComplete="email"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => void updatePatientEmail()}
+                            disabled={isEmailUpdating || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput.trim())}
+                            className="rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {isEmailUpdating ? "Saving..." : "Save Email"}
+                          </button>
                         </div>
                       )}
+                      {emailConfigurationMessage && (
+                        <p className="mt-3 text-xs text-amber-800">{emailConfigurationMessage}</p>
+                      )}
+                      {emailLoadError && (
+                        <p className="mt-3 text-xs text-rose-700" role="alert">{emailLoadError}</p>
+                      )}
+                      {emailStatus.error && !emailLoadError && (
+                        <p className="mt-3 text-xs text-rose-700" role="alert">{emailStatus.error}</p>
+                      )}
+                      <label className="mt-3 flex items-start gap-2 text-xs text-gray-600">
+                        <input
+                          aria-label="Confirm patient email consent"
+                          checked={emailConsentConfirmed}
+                          onChange={(event) => setEmailConsentConfirmed(event.target.checked)}
+                          type="checkbox"
+                          className="mt-0.5 h-4 w-4 rounded text-blue-600 focus:ring-blue-500 border-gray-300"
+                        />
+                        <span>I confirm the patient has consented to receive this approved report at the registered email.</span>
+                      </label>
+                      {emailStatus.status === "FAILED" && emailConfigured && (
+                        <button
+                          type="button"
+                          onClick={() => void sendEmailReport()}
+                          disabled={isEmailSending || !emailConsentConfirmed}
+                          className="mt-3 text-xs font-semibold text-blue-700 hover:text-blue-900 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          Retry email send
+                        </button>
+                      )}
+                      {emailStatus.status === "UNKNOWN" && (
+                        <p className="mt-3 text-xs text-amber-800">
+                          The SMTP outcome is unknown. Automatic retry is blocked to prevent duplicate delivery; verify the mailbox before further action.
+                        </p>
+                      )}
                     </div>
+
                   </div>
                 </section>
                 {/* END: SendToCard */}
@@ -1650,9 +1809,10 @@ export default function ReportTransfer() {
                 <button
                   type="button"
                   onClick={handleSendReport}
-                  className="inline-flex items-center justify-center gap-2 bg-[#4f46e5] hover:bg-[#4338ca] text-white font-medium text-sm px-6 py-2.5 rounded-lg shadow-sm transition-colors cursor-pointer"
+                  disabled={isEmailSending || emailLoading}
+                  className="inline-flex items-center justify-center gap-2 bg-[#4f46e5] hover:bg-[#4338ca] text-white font-medium text-sm px-6 py-2.5 rounded-lg shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  <span>Send Report</span>
+                  <span>{isEmailSending ? "Sending..." : "Send Report"}</span>
                   <svg
                     className="w-4 h-4"
                     fill="none"

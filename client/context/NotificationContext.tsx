@@ -8,6 +8,7 @@ import React, {
   useMemo,
   ReactNode,
 } from "react";
+import { useLocation } from "react-router-dom";
 import { doctorDashboardApi, DoctorNotificationItem } from "@/api/doctorDashboard.api";
 import {
   employeeApi,
@@ -526,6 +527,7 @@ interface NotificationProviderProps {
 }
 
 export function NotificationProvider({ children, employeeId }: NotificationProviderProps) {
+  const location = useLocation();
   const [notifications, setNotifications] = useState<NotificationItem[]>(loadCachedItems);
   const [accountItems, setAccountItems] = useState<NotificationItem[]>([]);
   const [lastSeenMs, setLastSeenMs] = useState<number>(loadLastSeen);
@@ -589,6 +591,14 @@ export function NotificationProvider({ children, employeeId }: NotificationProvi
   const fetchNotifications = useCallback(async () => {
     const token = getToken();
     if (!token) {
+      setIsLoading(false);
+      return;
+    }
+    const role = String(getUser()?.role_type || getUser()?.role || "").toUpperCase();
+    if (role === "PATIENT" || role === "LAB_TECHNICIAN" || role === "PATHOLOGIST") {
+      setNotifications([]);
+      setAccountItems([]);
+      setError(null);
       setIsLoading(false);
       return;
     }
@@ -817,6 +827,16 @@ export function NotificationProvider({ children, employeeId }: NotificationProvi
   useEffect(() => {
     fetchNotifications();
   }, [fetchNotifications]);
+
+  useEffect(() => {
+    const role = String(getUser()?.role_type || getUser()?.role || "").toUpperCase();
+    if (role === "PATIENT" || role === "LAB_TECHNICIAN" || role === "PATHOLOGIST") {
+      setNotifications([]);
+      setAccountItems([]);
+      setError(null);
+      setIsLoading(false);
+    }
+  }, [location.pathname]);
 
   useEffect(() => {
     const interval = window.setInterval(() => {

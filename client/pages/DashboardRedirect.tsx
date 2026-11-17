@@ -5,11 +5,17 @@ import { AppLayout } from "@/components/layout/AppLayout";
 
 import DoctorDashboard from "./doctor/Dashboard";
 import Dashboard from "./Dashboard";
-import LabDashboard from "./doctor/lab/labdashboard";
+import { getRoleDashboardPath, getRoleType } from "@/utils/roleRouting";
+import { Navigate } from "react-router-dom";
 
 export default function DashboardRedirect() {
   const user = getUser();
-  const roleType = String(user?.role_type ?? "").trim().toUpperCase();
+  const roleType = getRoleType(user);
+  const targetDashboard = getRoleDashboardPath(user);
+
+  if (!targetDashboard) {
+    return <Navigate to="/403" replace />;
+  }
 
   if (roleType === "DOCTOR") {
     return (
@@ -20,7 +26,15 @@ export default function DashboardRedirect() {
   }
 
   if (roleType === "LAB_TECHNICIAN") {
-    return <LabDashboard />;
+    return <Navigate to="/lab/dashboard" replace />;
+  }
+
+  if (roleType === "PATHOLOGIST") {
+    return <Navigate to="/lab/dashboard" replace />;
+  }
+
+  if (roleType === "PATIENT") {
+    return <Navigate to="/lab/dashboard" replace />;
   }
 
   return (

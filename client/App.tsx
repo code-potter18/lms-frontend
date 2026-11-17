@@ -25,6 +25,7 @@ import { NotificationProvider } from "@/context/NotificationContext";
 import { FollowUpAlertProvider } from "@/context/FollowUpAlertContext";
 import { LabNotificationProvider } from "@/context/LabNotificationContext";
 import { getToken, getUser } from "@/utils/token";
+import { getRoleDashboardPath } from "@/utils/roleRouting";
 
 // ============================================================
 // FORMS
@@ -97,6 +98,7 @@ import AccessDenied from "./pages/AccessDenied";
 
 import DoctorAppointments from "./pages/doctor/AppointmentPage";
 import DashboardRedirect from "./pages/DashboardRedirect";
+import PatientDashboard from "./pages/PatientDashboard";
 import DoctorLeave from "./pages/doctor/LeavePage";
 import DoctorSchedule from "./pages/doctor/MySchedulePage";
 import DoctorReviews from "./pages/doctor/ReviewPage";
@@ -113,6 +115,8 @@ import ReportGeneration from "./pages/doctor/lab/reportgeneration";
 import ReportTransfer from "./pages/doctor/lab/reporttransfer";
 import LabProfile from "./pages/doctor/lab/labprofile";
 import LabMaster from "./pages/doctor/lab/labmaster";
+import WalkInRegistration from "./pages/doctor/lab/WalkInRegistration";
+import LabOrderTracking from "./pages/doctor/lab/LabOrderTracking";
 
 // ============================================================
 // HOOKS / AUTH
@@ -543,8 +547,7 @@ const RememberMeCheck = () => {
   const user = getUser();
   if (!getToken() || !user) return null; // token without a usable session -> Login handles cleanup
 
-  const roleType = String(user.role_type ?? "").trim().toUpperCase();
-  const targetDashboard = roleType === "LAB_TECHNICIAN" ? "/lab/dashboard" : "/dashboard";
+  const targetDashboard = getRoleDashboardPath(user) ?? "/403";
 
   // Logged-in user landed on the login route: NEVER paint the Login form.
   // It used to render fully for one frame before the redirect effect fired,
@@ -605,6 +608,15 @@ const App = () => (
               }
             />
 
+            <Route
+              path="/patient/dashboard"
+              element={
+                <ProtectedRoute>
+                  <PatientDashboard />
+                </ProtectedRoute>
+              }
+            />
+
             {/* ==================================================
                 LEGACY DOCTOR DASHBOARD URL
 
@@ -655,6 +667,24 @@ const App = () => (
                 element={
                   <ProtectedRoute>
                     <LabOrders />
+                  </ProtectedRoute>
+                }
+              />
+
+              <Route
+                path="/lab/orders/:orderId"
+                element={
+                  <ProtectedRoute>
+                    <LabOrderTracking />
+                  </ProtectedRoute>
+                }
+              />
+
+              <Route
+                path="/lab/walk-in"
+                element={
+                  <ProtectedRoute>
+                    <WalkInRegistration />
                   </ProtectedRoute>
                 }
               />

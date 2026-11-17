@@ -1,16 +1,31 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Building2, Plus, UserRound, Users, X } from "lucide-react";
+import { Building2, Plus, UserRound, Users, X, type LucideIcon } from "lucide-react";
 
-const HIDDEN_ON = ["/branches/add", "/staff/add", "/patients/add"];
+const HIDDEN_ON = ["/branches/add", "/staff/add", "/patients/add", "/lab/walk-in"];
 
-const menuItems = [
+type QuickAddMenuKey = "patient" | "staff" | "branch";
+
+export interface QuickAddMenuItem {
+  key: QuickAddMenuKey;
+  label: string;
+  icon: LucideIcon;
+  to?: string;
+}
+
+const defaultMenuItems: QuickAddMenuItem[] = [
   { key: "patient", label: "Add Patient", icon: UserRound },
   { key: "staff", label: "Add Staff", icon: Users },
   { key: "branch", label: "Add Branch", icon: Building2 },
-] as const;
+];
 
-export function QuickAddFab() {
+export function QuickAddFab({
+  menuItemsOverride,
+  positionClassName = "bottom-28 right-6",
+}: {
+  menuItemsOverride?: QuickAddMenuItem[];
+  positionClassName?: string;
+}) {
   const [open, setOpen] = useState(false);
   const [openUpward, setOpenUpward] = useState(true);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -18,6 +33,7 @@ export function QuickAddFab() {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const navigate = useNavigate();
   const location = useLocation();
+  const menuItems = menuItemsOverride ?? defaultMenuItems;
 
   const [maxDropdownHeight, setMaxDropdownHeight] = useState(500);
   useEffect(() => {
@@ -50,8 +66,13 @@ export function QuickAddFab() {
     return null;
   }
 
-  const handleSelect = (key: (typeof menuItems)[number]["key"]) => {
+  const handleSelect = (key: QuickAddMenuKey) => {
     setOpen(false);
+    const target = menuItems.find((item) => item.key === key)?.to;
+    if (target) {
+      navigate(target);
+      return;
+    }
 
     if (key === "branch") {
       navigate("/branches/add");
@@ -75,7 +96,7 @@ export function QuickAddFab() {
   return (
     <div
       ref={wrapperRef}
-      className={`fixed bottom-28 right-6 z-[60] flex items-end gap-3 ${openUpward ? "flex-col" : "flex-col-reverse"}`}
+      className={`fixed ${positionClassName} z-[60] flex items-end gap-3 ${openUpward ? "flex-col" : "flex-col-reverse"}`}
     >
       {open && (
         <div

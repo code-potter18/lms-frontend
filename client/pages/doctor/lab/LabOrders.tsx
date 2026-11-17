@@ -8,7 +8,6 @@ import {
   LabOrderRecord,
   LabOrderItemRecord,
 } from "@/api/labOrder.api";
-import { patientApi, PatientRecord } from "@/api/patient.api";
 import { labReportApi, LabReportRecord } from "@/api/labReport.api";
 import { UserProfileDropdown } from "@/components/ui/User_profile_dropdown";
 import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog";
@@ -312,29 +311,25 @@ export default function LabOrders() {
   const [orders, setOrders] = useState<TrackedOrder[]>([]);
   const [reports, setReports] = useState<LabReportRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState(new Date());
 
   /* ---------- fetch & map ---------- */
   const fetchData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [ordersRes, itemsRes, patientsRes, reportsRes] = await Promise.all([
-        labOrderApi.getAll().catch(() => ({ data: { data: [] } })),
-        labOrderItemApi.getAll().catch(() => ({ data: { data: [] } })),
-        patientApi.getAll({ limit: 200 }).catch(() => ({ data: { data: { patients: [] } } })),
-        labReportApi.getAll().catch(() => ({ data: { data: [] } })),
+      setFetchError(null);
+      const [ordersRes, itemsRes, reportsRes] = await Promise.all([
+        labOrderApi.getAll(),
+        labOrderItemApi.getAll(),
+        labReportApi.getAll(),
       ]);
 
-      const dbOrders: LabOrderRecord[] = ordersRes?.data?.data || [];
-      const dbItems: LabOrderItemRecord[] = itemsRes?.data?.data || [];
-      const dbPatients: PatientRecord[] = patientsRes?.data?.data?.patients || [];
-      const dbReports: LabReportRecord[] = reportsRes?.data?.data || [];
+      const dbOrders: LabOrderRecord[] = ordersRes.data.data || [];
+      const dbItems: LabOrderItemRecord[] = itemsRes.data.data || [];
+      const dbReports: LabReportRecord[] = reportsRes.data.data || [];
 
       setReports(dbReports);
-
-      // lookup maps
-      const patientMap = new Map<string, PatientRecord>();
-      dbPatients.forEach((p) => p.patient_id && patientMap.set(p.patient_id, p));
 
       const itemsByOrder = new Map<string, LabOrderItemRecord[]>();
       dbItems.forEach((it) => {
@@ -347,7 +342,7 @@ export default function LabOrders() {
 
       const mapped: TrackedOrder[] = dbOrders.map((order, idx) => {
         const pid = order.patient_history?.patient_id || order.patient_history_id || `P000${120 + idx}`;
-        const patient = patientMap.get(pid);
+        const patientInfo = order.patient_history?.patient_bio_data;
 
         // items: prefer embedded, fallback to separate call
         const orderItems: LabOrderItemRecord[] =
@@ -356,20 +351,23 @@ export default function LabOrders() {
             : itemsByOrder.get(order.lab_order_id) || [];
 
         // doctor
+        const isWalkInOrder = order.clinical_notes === "Walk-in laboratory registration";
         const doctorName = order.employees
-          ? `Dr. ${[order.employees.first_name, order.employees.last_name].filter(Boolean).join(" ")}`
-          : "Doctor";
-        const doctorDept = order.department_master?.department_name || "General Medicine";
+          ? `${isWalkInOrder ? "" : "Dr. "}${[order.employees.first_name, order.employees.last_name].filter(Boolean).join(" ")}`
+          : isWalkInOrder ? "Walk-in registration" : "Doctor";
+        const doctorDept = isWalkInOrder
+          ? "Walk-in"
+          : order.department_master?.department_name || "General Medicine";
 
         // patient
-        const pName = patient
-          ? [patient.patient_first_name, patient.patient_middle_name, patient.patient_last_name].filter(Boolean).join(" ")
+        const pName = patientInfo
+          ? [patientInfo.patient_first_name, patientInfo.patient_middle_name, patientInfo.patient_last_name].filter(Boolean).join(" ")
           : `Patient ${pid}`;
-        const pAge = patient?.patient_age || (patient?.patient_dob ? calcAge(patient.patient_dob) : 0);
-        const pGender = patient?.patient_gender || "";
-        const pMobile = patient?.patient_primary_mobile || "";
-        const pEmail = patient?.patient_email || "";
-        const pAddr = [patient?.patient_address || patient?.Patient_address || patient?.current_address, patient?.patient_area, patient?.patient_district]
+        const pAge = patientInfo?.patient_age ?? (patientInfo?.patient_dob ? calcAge(patientInfo.patient_dob) : 0);
+        const pGender = patientInfo?.patient_gender || "";
+        const pMobile = patientInfo?.patient_primary_mobile || "";
+        const pEmail = patientInfo?.patient_email || "";
+        const pAddr = [patientInfo?.Patient_address, patientInfo?.patient_area, patientInfo?.patient_district]
           .filter(Boolean).join(", ") || "";
 
         // map each test item
@@ -556,7 +554,7 @@ export default function LabOrders() {
           patientMobile: pMobile,
           patientEmail: pEmail,
           patientAddress: pAddr,
-          visitType: order.patient_history?.visit_type || "OPD",
+          visitType: isWalkInOrder ? "Walk-in" : order.patient_history?.visit_type || "OPD",
           doctorName,
           doctorDepartment: doctorDept,
           clinicalNotes: (order as any).clinical_notes || undefined,
@@ -576,6 +574,10 @@ export default function LabOrders() {
       setLastRefreshed(new Date());
     } catch (err) {
       console.error("Failed to fetch lab orders:", err);
+      setFetchError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+          (err instanceof Error ? err.message : "The lab dashboard data could not be loaded."),
+      );
     } finally {
       setIsLoading(false);
     }
@@ -1064,6 +1066,14 @@ export default function LabOrders() {
 
         {/* ---- Body ---- */}
         <main className="flex-1 p-8 space-y-7 max-w-[1650px] w-full mx-auto">
+          {fetchError && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+              <span>Unable to load current lab orders: {fetchError}</span>
+              <button type="button" onClick={() => void fetchData()} disabled={isLoading} className="rounded-lg border border-red-300 px-3 py-1.5 font-semibold hover:bg-red-100 disabled:opacity-60">
+                Retry
+              </button>
+            </div>
+          )}
 
           {/* ======== KEY PERFORMANCE INDICATORS (Admin Dashboard Style Track) ======== */}
           <div className="flex flex-col gap-3">
@@ -1508,16 +1518,25 @@ export default function LabOrders() {
 
             {/* Table */}
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full min-w-[1350px] table-fixed text-left border-collapse">
+                <colgroup>
+                  <col className="w-[180px]" />
+                  <col className="w-[230px]" />
+                  <col className="w-[185px]" />
+                  <col className="w-[145px]" />
+                  <col className="w-[320px]" />
+                  <col className="w-[150px]" />
+                  <col className="w-[140px]" />
+                </colgroup>
                 <thead>
                   <tr className="bg-slate-50/75 border-b border-slate-100 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                    <th className="py-3.5 px-5">Order ID</th>
-                    <th className="py-3.5 px-5">Patient</th>
-                    <th className="py-3.5 px-5">Doctor</th>
-                    <th className="py-3.5 px-5 whitespace-nowrap">Order Date</th>
-                    <th className="py-3.5 px-5 min-w-[240px]">Test Completion</th>
-                    <th className="py-3.5 px-5 whitespace-nowrap">Status</th>
-                    <th className="py-3.5 px-5 text-right whitespace-nowrap">Action</th>
+                    <th className="py-3.5 px-5 align-middle">Order ID</th>
+                    <th className="py-3.5 px-5 align-middle">Patient</th>
+                    <th className="py-3.5 px-5 align-middle">Ordered By</th>
+                    <th className="py-3.5 px-5 align-middle whitespace-nowrap">Order Date</th>
+                    <th className="py-3.5 px-5 align-middle">Test Completion</th>
+                    <th className="py-3.5 px-5 align-middle whitespace-nowrap">Status</th>
+                    <th className="py-3.5 px-5 align-middle text-right whitespace-nowrap">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
@@ -1559,17 +1578,16 @@ export default function LabOrders() {
                     return (
                       <tr
                         key={o.id}
-                        className={`transition-colors group cursor-pointer ${
+                        className={`transition-colors ${
                           isOverdue
                             ? "bg-rose-50/40 hover:bg-rose-50/70 border-l-4 border-l-rose-500"
                             : "hover:bg-slate-50/80"
                         }`}
-                        onClick={() => { setSelectedOrder(o); setDrawerOpen(true); }}
                       >
                         {/* Order ID */}
-                        <td className="py-4 px-5 whitespace-nowrap">
+                        <td className="py-4 px-5 align-middle">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-bold text-slate-900 group-hover:text-[#0b4a8b] block">{o.orderId}</span>
+                            <span className="block max-w-full break-all font-bold text-slate-900" title={o.orderId}>{o.orderId}</span>
                             {isOverdue && (
                               <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-rose-600 text-white tracking-wide uppercase">
                                 OVERDUE
@@ -1581,21 +1599,21 @@ export default function LabOrders() {
                           </div>
                         </td>
                         {/* Patient */}
-                        <td className="py-4 px-5 whitespace-nowrap">
+                        <td className="py-4 px-5 align-middle whitespace-nowrap">
                           <div className="flex items-center gap-2.5">
                             <div className="w-7 h-7 rounded-full bg-blue-50 text-[#0b4a8b] font-bold flex items-center justify-center shrink-0 text-[11px]">{o.patientName.charAt(0)}</div>
                             <div><span className="font-bold text-slate-900 block">{o.patientName}</span><span className="text-[11px] text-slate-400">{o.patientId}{o.patientGender ? ` · ${o.patientGender}` : ""}{o.patientAge ? ` · ${o.patientAge}y` : ""}</span></div>
                           </div>
                         </td>
                         {/* Doctor */}
-                        <td className="py-4 px-5 whitespace-nowrap"><span className="font-medium text-slate-800 block">{o.doctorName}</span><span className="text-[11px] text-slate-400">{o.doctorDepartment}</span></td>
+                        <td className="py-4 px-5 align-middle whitespace-nowrap"><span className="font-medium text-slate-800 block">{o.doctorName}</span><span className="text-[11px] text-slate-400">{o.doctorDepartment}</span></td>
                         {/* Order Date */}
-                        <td className="py-4 px-5 whitespace-nowrap">
+                        <td className="py-4 px-5 align-middle whitespace-nowrap">
                           <span className="font-semibold text-slate-800 block text-xs">{o.orderDateFormatted}</span>
                           {o.orderTimeFormatted && <span className="text-[11px] text-slate-400 block">{o.orderTimeFormatted}</span>}
                         </td>
                         {/* Test Completion — the core feature */}
-                        <td className="py-4 px-5 min-w-[240px]">
+                        <td className="py-4 px-5 align-middle">
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between">
                               <span className="font-bold text-slate-800 flex items-center gap-1.5"><span className={`w-1.5 h-1.5 rounded-full ${isCompleted ? "bg-emerald-500" : isInProgress ? "bg-amber-500 animate-pulse" : "bg-slate-400"}`} />{o.completedTests} of {o.totalTests} Tests Completed</span>
@@ -1645,7 +1663,7 @@ export default function LabOrders() {
                           </div>
                         </td>
                         {/* Status */}
-                        <td className="py-4 px-5 whitespace-nowrap">
+                        <td className="py-4 px-5 align-middle whitespace-nowrap">
                           {isOverdue ? (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap bg-rose-100 text-rose-800 border border-rose-300">
                               <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse" />OVERDUE
@@ -1665,10 +1683,12 @@ export default function LabOrders() {
                           )}
                         </td>
                         {/* Action */}
-                        <td className="py-4 px-5 text-right whitespace-nowrap">
-                          <button type="button" onClick={(e) => { e.stopPropagation(); setSelectedOrder(o); setDrawerOpen(true); }} className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:text-white hover:bg-[#0b4a8b] hover:border-[#0b4a8b] text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1 whitespace-nowrap">
-                            Breakdown <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" /></svg>
-                          </button>
+                        <td className="py-4 px-5 align-middle text-right whitespace-nowrap">
+                          <div className="flex justify-end">
+                            <button type="button" onClick={() => { setSelectedOrder(o); setDrawerOpen(true); }} className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-bold transition-all cursor-pointer whitespace-nowrap">
+                              Breakdown
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1771,7 +1791,7 @@ export default function LabOrders() {
                   {selectedOrder.patientAddress && <p className="text-[11px] text-slate-400 truncate">{selectedOrder.patientAddress}</p>}
                 </div>
                 <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-1.5">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Ordering Physician</span>
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Ordered By</span>
                   <h4 className="text-sm font-bold text-slate-900">{selectedOrder.doctorName}</h4>
                   <p className="text-xs text-slate-500">{selectedOrder.doctorDepartment}</p>
                   {selectedOrder.visitType && <p className="text-xs text-blue-600 font-medium">Visit: {selectedOrder.visitType}</p>}

@@ -92,6 +92,38 @@ export interface LabReportRecord {
   } | null;
 }
 
+export type WhatsAppReportStatus =
+  | "Pending"
+  | "Sending"
+  | "Sent"
+  | "Delivered"
+  | "Read"
+  | "Failed";
+
+export interface LabReportWhatsAppStatus {
+  status: WhatsAppReportStatus;
+  messageId?: string;
+  error?: string;
+  updatedAt: string;
+  sentAt?: string;
+  deliveredAt?: string;
+  readAt?: string;
+  failedAt?: string;
+  patientId?: string;
+}
+
+export type LabReportEmailStatus = "PENDING" | "PROCESSING" | "SENT" | "FAILED" | "UNKNOWN";
+
+export interface LabReportEmailDeliveryStatus {
+  status: LabReportEmailStatus;
+  deliveryId?: string;
+  messageId?: string;
+  error?: string;
+  updatedAt: string;
+  sentAt?: string;
+  failedAt?: string;
+}
+
 export const labReportApi = {
   getAll: () =>
     API.get<{ success: boolean; data: LabReportRecord[] }>("/lab-report"),
@@ -157,6 +189,53 @@ export const labReportApi = {
       `/lab-report/${encodeURIComponent(id)}/transfer`,
       payload
     ),
+
+  getWhatsAppRecipient: (id: string) =>
+    API.get<{
+      success: boolean;
+      data: {
+        patientId: string;
+        phoneNumber: string | null;
+        recipientError: string | null;
+        configured: boolean;
+        configurationMessage: string | null;
+        consented: boolean;
+        status: LabReportWhatsAppStatus;
+      };
+    }>(`/lab-report/${encodeURIComponent(id)}/whatsapp`),
+
+  sendWhatsApp: (id: string, consentConfirmed: boolean) =>
+    API.post<{
+      success: boolean;
+      data: LabReportWhatsAppStatus;
+    }>(`/lab-report/${encodeURIComponent(id)}/whatsapp`, { consentConfirmed }),
+
+  getEmailRecipient: (id: string) =>
+    API.get<{
+      success: boolean;
+      data: {
+        patientId: string;
+        emailAddress: string | null;
+        recipientError: string | null;
+        configured: boolean;
+        configurationMessage: string | null;
+        consented: boolean;
+        status: LabReportEmailDeliveryStatus;
+      };
+    }>(`/lab-report/${encodeURIComponent(id)}/email`),
+
+  sendEmail: (id: string, consentConfirmed: boolean) =>
+    API.post<{
+      success: boolean;
+      data: {
+        patientId: string;
+        emailAddress: string | null;
+        configured: boolean;
+        configurationMessage: string | null;
+        consented: boolean;
+        status: LabReportEmailDeliveryStatus;
+      };
+    }>(`/lab-report/${encodeURIComponent(id)}/email`, { consentConfirmed }),
 
   delete: (id: string) =>
     API.delete<{ success: boolean; message: string }>(

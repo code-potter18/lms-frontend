@@ -17,6 +17,7 @@ export interface CreatePatientPayload {
   mobile: string;
   alternate_mobile?: string;
   email?: string;
+  registration_source?: "LAB_WALK_IN";
   marital_status?: string;
   nationality?: string;
   patient_type?: string;
@@ -144,6 +145,21 @@ export interface PatientRecord {
   user_table: { role_type: string | null; user_status: number | null; created_at?: string | null } | null;
 }
 
+export type PatientSummary = Pick<
+  PatientRecord,
+  | "patient_id"
+  | "patient_first_name"
+  | "patient_middle_name"
+  | "patient_last_name"
+  | "patient_primary_mobile"
+  | "patient_email"
+>;
+
+export interface PatientContactDuplicate extends PatientSummary {
+  matched_by_mobile: boolean;
+  matched_by_email: boolean;
+}
+
 export interface GetPatientsParams {
   branchId?: string;
   patientType?: string;
@@ -158,7 +174,29 @@ export interface GetPatientsParams {
 export const patientApi = {
   // Real route is POST /api/patients/create (see patient.routes.ts).
   create: (data: CreatePatientPayload) =>
-    API.post<{ success: boolean; message: string; data?: unknown }>("/patients/create", data),
+    API.post<{
+      success: boolean;
+      message: string;
+      data?: {
+        patient?: {
+          patient_id: string;
+          patient_first_name: string;
+          patient_middle_name: string | null;
+          patient_last_name: string | null;
+        };
+      };
+    }>("/patients/create", data),
+
+  checkContactDuplicates: (data: { mobile: string; email?: string; branchId: string }) =>
+    API.post<{
+      success: boolean;
+      message: string;
+      data: { matches: PatientContactDuplicate[] };
+    }>(
+      "/patients/check-duplicates",
+      { mobile: data.mobile, email: data.email },
+      { params: { branchId: data.branchId } },
+    ),
 
   getAll: (params?: GetPatientsParams) => {
     const { branchId, ...rest } = params ?? {};
@@ -174,9 +212,22 @@ export const patientApi = {
     });
   },
 
+  getAllStrict: (params?: GetPatientsParams) =>
+    API.get<{
+      success: boolean;
+      message: string;
+      data: { total: number; page: number; limit: number; totalPages: number; patients: PatientRecord[] };
+    }>("/patients", { params }),
+
   getById: (patientId: string, config?: { signal?: AbortSignal }) =>
     API.get<{ success: boolean; data: PatientRecord }>(`/patients/${patientId}`, config),
 
   update: (patientId: string, data: UpdatePatientPayload) =>
     API.put<{ success: boolean; message: string; data?: unknown }>(`/patients/${patientId}`, data),
+
+  updateEmail: (patientId: string, email: string) =>
+    API.put<{ success: boolean; message: string; data?: PatientRecord }>(
+      `/patients/${encodeURIComponent(patientId)}/email`,
+      { email },
+    ),
 };

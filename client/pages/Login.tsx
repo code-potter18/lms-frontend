@@ -6,6 +6,7 @@ import ElasticPulse from "@/components/ui/Elasticpulse";
 import { saveToken, saveUser } from "../utils/token";
 import { Logo } from "@/components/hms/Logo";
 import { usePermission } from "@/context/PermissionContext";
+import { getRoleDashboardPath, getRoleType } from "@/utils/roleRouting";
 
 export default function Login() {
   const navigate = useNavigate();
@@ -66,11 +67,14 @@ export default function Login() {
       // --------------------------------------------------
       // 3. GET ROLE TYPE
       // --------------------------------------------------
-      const roleType = String(
-        response.user.role_type ?? ""
-      )
-        .trim()
-        .toUpperCase();
+      const roleType = getRoleType(response.user);
+      const dashboardPath = getRoleDashboardPath(response.user);
+
+      if (!dashboardPath) {
+        throw new Error(
+          `No dashboard is configured for the ${roleType || "unknown"} role. Please contact your administrator.`
+        );
+      }
 
       console.log("Detected role_type:", roleType);
 
@@ -129,77 +133,7 @@ export default function Login() {
          */
       }
 
-      // --------------------------------------------------
-      // 7. ROLE-BASED REDIRECTION
-      // --------------------------------------------------
-
-      // ==================================================
-      // DOCTOR
-      // ==================================================
-      if (roleType === "DOCTOR") {
-        console.log(
-          "DOCTOR detected -> redirecting to /dashboard"
-        );
-
-        navigate("/dashboard", {
-          replace: true,
-          state: { fromLogin: true },
-        });
-
-        return;
-      }
-
-      // ==================================================
-      // LAB_TECHNICIAN
-      // ==================================================
-      if (roleType === "LAB_TECHNICIAN") {
-        console.log(
-          "LAB_TECHNICIAN detected -> redirecting to /lab/dashboard"
-        );
-
-        navigate("/lab/dashboard", {
-          replace: true,
-          state: { fromLogin: true },
-        });
-
-        return;
-      }
-
-      // ==================================================
-      // ADMIN
-      // ==================================================
-      if (
-        roleType === "ADMIN" ||
-        roleType === "SUPER_ADMIN" ||
-        roleType === "SYSTEM_ADMIN"
-      ) {
-        console.log(
-          "ADMIN detected -> redirecting to /dashboard"
-        );
-
-        navigate("/dashboard", {
-          replace: true,
-          state: { fromLogin: true },
-        });
-
-        return;
-      }
-
-      // ==================================================
-      // UNKNOWN ROLE
-      // ==================================================
-      console.warn(
-        "Unknown or missing role_type:",
-        response.user.role_type
-      );
-
-      toast({
-        title: "Login Successful",
-        description:
-          "You are now logged in.",
-      });
-
-      navigate("/dashboard", {
+      navigate(dashboardPath, {
         replace: true,
         state: { fromLogin: true },
       });

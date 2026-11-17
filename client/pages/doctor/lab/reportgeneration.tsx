@@ -1590,6 +1590,8 @@ export default function ReportGeneration() {
     });
     const nowSent = nowFormatted;
     const nowDelivered = nowFormatted;
+    let reportSavedToBackend = false;
+    let reportPersistenceMessage = "";
 
     // 1. Mark all parameters approved for final diagnostic certification
     const certifiedParameters: QualityCheckParameter[] = (selectedReport.parameters || []).map((p) => ({
@@ -1723,24 +1725,42 @@ export default function ReportGeneration() {
         !selectedReport.requestId.startsWith("REQ") &&
         !selectedReport.requestId.startsWith("BC")
       ) {
-        await labReportApi
-          .create({
-            lab_order_id: selectedReport.requestId,
-            report_number: selectedReport.reportId,
-            report_status: "Generated",
-            report_file: generatedPdfBase64 || undefined,
-            digital_signature: digitalSignature || undefined,
-            parameters: certifiedParameters,
-            clinical_correlation: clinicalCorrelation,
-            overall_decision: "Approved",
-            report_comment: JSON.stringify({
-              text: approvalRemarks,
-              clinicalCorrelation,
-              overallDecision: "Approved",
+        if (generatedPdfBase64) {
+          try {
+            const response = await labReportApi.create({
+              lab_order_id: selectedReport.requestId,
+              report_number: selectedReport.reportId,
+              report_status: "Generated",
+              report_file: generatedPdfBase64,
+              digital_signature: digitalSignature || undefined,
               parameters: certifiedParameters,
-            }),
-          })
-          .catch((e) => console.warn("Could not save report PDF to backend database:", e));
+              clinical_correlation: clinicalCorrelation,
+              overall_decision: "Approved",
+              report_comment: JSON.stringify({
+                text: approvalRemarks,
+                clinicalCorrelation,
+                overallDecision: "Approved",
+                parameters: certifiedParameters,
+              }),
+            });
+            reportSavedToBackend =
+              response.data.success && !!response.data.data?.lab_report_id;
+            if (!reportSavedToBackend) {
+              reportPersistenceMessage = "The backend did not confirm that the approved report was saved.";
+            }
+          } catch (error: any) {
+            reportPersistenceMessage =
+              error?.response?.data?.message ||
+              "The approved report and PDF could not be saved to the backend.";
+            console.warn("Could not save report PDF to backend database:", error);
+          }
+        } else {
+          reportPersistenceMessage =
+            "The PDF could not be generated, so the approved report was not saved for delivery.";
+        }
+      } else {
+        reportPersistenceMessage =
+          "This report is not linked to a persisted laboratory order and cannot be saved to the report archive.";
       }
 
       // 6. Update lab_result individual parameter rows to Approved status in database
@@ -1779,11 +1799,21 @@ export default function ReportGeneration() {
       fetchRealData();
     } catch (err) {
       console.warn("Could not persist approval state and PDF to database:", err);
+      if (!reportPersistenceMessage) {
+        reportPersistenceMessage =
+          "The approved report could not be saved to the backend.";
+      }
     }
 
     toast({
-      title: "Report Approved & PDF Generated",
-      description: `Report ${selectedReport.reportId} PDF compiled and saved to database.`,
+      title: reportSavedToBackend
+        ? "Report Approved & PDF Saved"
+        : "Report Not Saved for Delivery",
+      description: reportSavedToBackend
+        ? `Report ${selectedReport.reportId} was saved with its generated PDF and authenticated approver.`
+        : reportPersistenceMessage ||
+            "The report is not available in the archive until it is saved with its generated PDF.",
+      variant: reportSavedToBackend ? "default" : "destructive",
     });
 
     if (viewDeliveredDirectly) {

@@ -69,8 +69,10 @@ export interface LabOrderRecord {
       patient_middle_name?: string | null;
       patient_last_name?: string | null;
       patient_dob?: string | null;
+      patient_age?: number | null;
       patient_gender?: string | null;
       patient_primary_mobile?: string | null;
+      patient_alternate_mobile?: string | null;
       patient_email?: string | null;
       Patient_address?: string | null;
       patient_photo_url?: string | null;
@@ -142,6 +144,7 @@ export interface LabOrderItemRecord {
     container_type?: string | null;
     collection_datetime?: string | null;
     collection_status?: string | null;
+    rejection_reason?: string | null;
     remarks?: string | null;
     collected_by?: string | null;
     created_at?: string | null;
@@ -156,6 +159,7 @@ export const labOrderApi = {
     doctor_employee_id: string;
     department_id?: string;
     branch_id?: string;
+    user_id?: string;
     priority?: "Normal" | "Urgent" | "Stat";
     clinical_notes?: string;
     /* The visit the order belongs to. */

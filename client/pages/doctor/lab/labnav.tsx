@@ -1,6 +1,8 @@
 import React from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { Logo } from "@/components/hms/Logo";
+import { QuickAddFab } from "@/components/hms/QuickAddFab";
+import { UserRound, Users } from "lucide-react";
 
 export type LabTab =
   | "Dashboard"
@@ -31,21 +33,22 @@ export default function LabNav({ activeTab, onTabChange }: LabNavProps) {
   };
 
   return (
-    <aside
-      className="w-64 bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-screen fixed inset-y-0 left-0 z-20 select-none font-sans"
-      data-purpose="sidebar-navigation"
-    >
-      {/* Top Brand & Navigation */}
-      <div className="p-6">
-        {/* Brand Logo / Title */}
-        <div className="mb-8" data-purpose="brand-header">
-          <Link to="/lab/dashboard" className="block focus:outline-none">
-            <Logo className="w-full max-w-[175px] h-auto" iconPosition="left" />
-          </Link>
-        </div>
+    <>
+      <aside
+        className="w-64 bg-white border-r border-slate-200 flex flex-col shrink-0 min-h-screen fixed inset-y-0 left-0 z-20 select-none font-sans"
+        data-purpose="sidebar-navigation"
+      >
+        {/* Top Brand & Navigation */}
+        <div className="p-6">
+          {/* Brand Logo / Title */}
+          <div className="mb-8" data-purpose="brand-header">
+            <Link to="/lab/dashboard" className="block focus:outline-none">
+              <Logo className="w-full max-w-[175px] h-auto" iconPosition="left" />
+            </Link>
+          </div>
 
-        {/* Main Navigation Links */}
-        <nav aria-label="Main Navigation" className="space-y-1.5">
+          {/* Main Navigation Links */}
+          <nav aria-label="Main Navigation" className="space-y-1.5">
           {/* Dashboard */}
           <button
             type="button"
@@ -229,6 +232,14 @@ export default function LabNav({ activeTab, onTabChange }: LabNavProps) {
         </nav>
       </div>
     </aside>
+
+    <QuickAddFab
+      positionClassName="bottom-6 right-4 sm:right-6"
+      menuItemsOverride={[
+        { key: "patient", label: "Add Patient", icon: UserRound, to: "/lab/walk-in" },
+        { key: "staff", label: "Add Staff", icon: Users },
+      ]}
+    />
+    </>
   );
 }
-

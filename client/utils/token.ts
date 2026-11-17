@@ -10,8 +10,12 @@ import { clearAIChatStorage } from "@/utils/aiChatStorage";
 
 const TOKEN_KEY = "token";
 const USER_KEY = "user";
+let authSessionVersion = 0;
+
+export const getAuthSessionVersion = () => authSessionVersion;
 
 export const saveToken = (token: string, rememberMe = false) => {
+  authSessionVersion += 1;
   // A fresh session is starting: put the chat popup back on its default spot
   // even if the previous session never logged out cleanly (e.g. a logout path
   // that only calls localStorage.clear(), which never touched sessionStorage).
@@ -50,6 +54,7 @@ export const getUser = () => {
 };
 
 export const remove = () => {
+  authSessionVersion += 1;
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(USER_KEY);
   localStorage.removeItem(TOKEN_KEY);
