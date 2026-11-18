@@ -21,8 +21,7 @@ import {
   formatGenderReferenceRange,
 } from "@/utils/labReportPdf";
 import { labReportApi, LabReportEmailDeliveryStatus, LabReportRecord } from "@/api/labReport.api";
-import { labOrderApi, labOrderItemApi, LabOrderRecord, LabOrderItemRecord } from "@/api/labOrder.api";
-import { patientApi, PatientRecord } from "@/api/patient.api";
+import { patientApi } from "@/api/patient.api";
 
 export interface DiagnosticParameter {
   parameter: string;
@@ -34,6 +33,8 @@ export interface DiagnosticParameter {
 
 export interface TransferItem {
   id: string;
+  /** Set only for a persisted lab_report row. Synthetic transfer rows cannot be emailed. */
+  emailReportId?: string;
   dispatchId: string;
   reportId: string;
   barcode?: string;
@@ -60,136 +61,9 @@ export interface TransferItem {
   targetDate?: string;
   targetDateIso?: string;
   transferTimestamp?: number;
+  portalStatus?: "PENDING" | "DELIVERED";
+  emailDeliveryStatus?: string;
 }
-
-const DEFAULT_CBC_PARAMETERS: DiagnosticParameter[] = [
-  {
-    parameter: "Hemoglobin",
-    result: "14.2",
-    unit: "g/dL",
-    referenceRange: "13-17 g/dL",
-    status: "NORMAL",
-  },
-  {
-    parameter: "Total WBC count (TC)",
-    result: "6800",
-    unit: "cells/µL",
-    referenceRange: "4000 - 11000",
-    status: "NORMAL",
-  },
-  {
-    parameter: "RBC count",
-    result: "4.82",
-    unit: "million/µL",
-    referenceRange: "4.5-5.5 million/µL",
-    status: "NORMAL",
-  },
-  {
-    parameter: "PCV / HCT",
-    result: "43.1",
-    unit: "%",
-    referenceRange: "40-50 %",
-    status: "NORMAL",
-  },
-  {
-    parameter: "MCV",
-    result: "87.6",
-    unit: "fL",
-    referenceRange: "83 - 101",
-    status: "NORMAL",
-  },
-  {
-    parameter: "MCH",
-    result: "29.1",
-    unit: "pg",
-    referenceRange: "27 - 32",
-    status: "NORMAL",
-  },
-  {
-    parameter: "MCHC",
-    result: "33.0",
-    unit: "g/dL",
-    referenceRange: "31.5 - 34.5",
-    status: "NORMAL",
-  },
-  {
-    parameter: "RDW-CV",
-    result: "12.8",
-    unit: "%",
-    referenceRange: "11.6 - 14",
-    status: "NORMAL",
-  },
-  {
-    parameter: "Platelet count",
-    result: "235000",
-    unit: "cells/µL",
-    referenceRange: "150000 - 410000",
-    status: "NORMAL",
-  },
-  {
-    parameter: "MPV",
-    result: "9.2",
-    unit: "fL",
-    referenceRange: "7.5 - 11.5",
-    status: "NORMAL",
-  },
-  {
-    parameter: "Neutrophils",
-    result: "58",
-    unit: "%",
-    referenceRange: "40 - 80",
-    status: "NORMAL",
-  },
-  {
-    parameter: "Lymphocytes",
-    result: "32",
-    unit: "%",
-    referenceRange: "20 - 40",
-    status: "NORMAL",
-  },
-  {
-    parameter: "Eosinophils",
-    result: "3",
-    unit: "%",
-    referenceRange: "1 - 6",
-    status: "NORMAL",
-  },
-  {
-    parameter: "Monocytes",
-    result: "6",
-    unit: "%",
-    referenceRange: "2 - 10",
-    status: "NORMAL",
-  },
-  {
-    parameter: "Basophils",
-    result: "1",
-    unit: "%",
-    referenceRange: "0 - 2",
-    status: "NORMAL",
-  },
-  {
-    parameter: "Absolute Neutrophil Count (ANC)",
-    result: "3944",
-    unit: "cells/µL",
-    referenceRange: "2000 - 7000",
-    status: "NORMAL",
-  },
-  {
-    parameter: "Absolute Lymphocyte Count",
-    result: "2176",
-    unit: "cells/µL",
-    referenceRange: "1000 - 3000",
-    status: "NORMAL",
-  },
-  {
-    parameter: "Absolute Eosinophil Count",
-    result: "204",
-    unit: "cells/µL",
-    referenceRange: "20 - 500",
-    status: "NORMAL",
-  },
-];
 
 function calculateAge(dob: string): number {
   const birth = new Date(dob);
@@ -331,79 +205,82 @@ export default function ReportTransfer() {
 
   const [isLoading, setIsLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [queueStats, setQueueStats] = useState({ totalDispatches: 0, transferred: 0, pending: 0 });
+  const transferFetchInProgressRef = useRef(false);
 
   // Real database fetch
   const fetchRealData = useCallback(async () => {
+    if (transferFetchInProgressRef.current) return;
+    transferFetchInProgressRef.current = true;
     try {
       setIsLoading(true);
       setFetchError(null);
 
-      const [ordersRes, itemsRes, patientsRes, reportsRes] = await Promise.all([
-        labOrderApi.getAll().catch(() => ({ data: { data: [] } })),
-        labOrderItemApi.getAll().catch(() => ({ data: { data: [] } })),
-        patientApi.getAll({ limit: 100 }).catch(() => ({ data: { data: { patients: [] } } })),
-        labReportApi.getAll().catch(() => ({ data: { data: [] } })),
-      ]);
-
-      const orders: LabOrderRecord[] = ordersRes?.data?.data || [];
-      const items: LabOrderItemRecord[] = itemsRes?.data?.data || [];
-      const patients: PatientRecord[] = patientsRes?.data?.data?.patients || [];
-      const dbReports: LabReportRecord[] = reportsRes?.data?.data || [];
-
-      const patientMap = new Map<string, PatientRecord>();
-      patients.forEach((p) => {
-        if (p.patient_id) patientMap.set(p.patient_id, p);
-      });
-
-      const orderMap = new Map<string, LabOrderRecord>();
-      orders.forEach((o) => {
-        if (o.lab_order_id) orderMap.set(o.lab_order_id, o);
-      });
-
-      const itemsByOrderMap = new Map<string, LabOrderItemRecord[]>();
-      items.forEach((item) => {
-        const arr = itemsByOrderMap.get(item.lab_order_id) || [];
-        arr.push(item);
-        itemsByOrderMap.set(item.lab_order_id, arr);
+      const reportsRes = await labReportApi.getTransferQueue();
+      const queue = reportsRes?.data?.data;
+      const dbReports: LabReportRecord[] = queue?.reports || [];
+      setQueueStats({
+        totalDispatches: Number(queue?.totalDispatches || 0),
+        transferred: Number(queue?.transferred || 0),
+        pending: Number(queue?.pending || 0),
       });
 
       const mappedTransfers: TransferItem[] = [];
 
-      // 1. Map all lab_report records in the database
-      dbReports.forEach((rep, idx) => {
-        const order = orderMap.get(rep.lab_order_id) || rep.lab_order;
-        const patientId = order?.patient_history?.patient_id || order?.patient_history_id || "PAT-001";
-        const patient = patientMap.get(patientId);
+      // Only persisted reports with a recorded clinical approval can enter
+      // Report Transfer. Synthetic order-item/localStorage rows have no saved
+      // report PDF and are intentionally excluded.
+      const approvedStatuses = new Set(["GENERATED", "APPROVED", "FINAL", "FINALIZED", "DELIVERED", "SENT"]);
+      const eligibleReports = dbReports.filter((report) => {
+        let comment: any = report.report_comment;
+        if (typeof comment === "string") {
+          try {
+            comment = JSON.parse(comment);
+          } catch {
+            comment = null;
+          }
+        }
+        const decision = String(comment?.overallDecision || "").trim().toUpperCase();
+        return (
+          Boolean(report.lab_report_id && report.approved_by && report.approved_datetime) &&
+          approvedStatuses.has(String(report.report_status || "").trim().toUpperCase()) &&
+          (!decision || decision === "APPROVED")
+        );
+      });
 
-        const patientName = patient
-          ? [patient.patient_first_name, patient.patient_middle_name, patient.patient_last_name].filter(Boolean).join(" ")
-          : `Patient ${patientId}`;
-        const age = patient?.patient_age || (patient?.patient_dob ? calculateAge(patient.patient_dob) : 34);
-        const gender = patient?.patient_gender || "Male";
-        const patientAgeGender = `${age} Years / ${gender}`;
+      eligibleReports.forEach((rep) => {
+        const order = rep.lab_order;
+        const patientId = order?.patient_history?.patient_id;
+        if (!patientId) return;
+        const patient = order?.patient_history?.patient_bio_data;
+
+        const relatedName = [patient?.patient_first_name, patient?.patient_middle_name, patient?.patient_last_name]
+          .filter(Boolean)
+          .join(" ");
+        const patientName = relatedName || `Patient ${patientId}`;
+        const age = patient?.patient_age ?? (patient?.patient_dob ? calculateAge(patient.patient_dob) : null);
+        const gender = patient?.patient_gender || null;
+        const patientAgeGender = [age !== null ? `${age} Years` : null, gender].filter(Boolean).join(" / ") || "—";
 
         const doctor = order?.employees;
-        const doctorName = doctor ? `Dr. ${doctor.first_name} ${doctor.last_name || ""}`.trim() : "Dr. Sarah Johnson";
-        const doctorEmail = (doctor as any)?.email || "johnson@hospital.com";
+        const doctorName = doctor ? `Dr. ${doctor.first_name} ${doctor.last_name || ""}`.trim() : "Ordering Clinician";
+        const doctorEmail = (doctor as any)?.email || "";
 
-        const orderItem = rep.lab_order?.lab_order_item?.[0] || itemsByOrderMap.get(rep.lab_order_id)?.[0];
-        const testProfile = orderItem?.lab_test_master?.test_name || "Diagnostic Panel";
+        const orderItem = rep.lab_order?.lab_order_item?.[0];
+        const testProfile = orderItem?.lab_test_master?.test_name || "Laboratory Report";
 
         const sampleBarcode =
           orderItem?.sample_collection?.[0]?.barcode ||
           orderItem?.barcode ||
           (orderItem?.remarks?.match(/Barcode:\s*([A-Za-z0-9_-]+)/i)?.[1]) ||
-          getDisplayBarcode({
-            id: rep.lab_report_id,
-            sampleId: orderItem?.sample_collection?.[0]?.sample_collection_id,
-            requestId: rep.lab_order_id,
-          });
+          "—";
 
-        const isDelivered = !!rep.delivered_datetime || rep.report_status?.toUpperCase() === "DELIVERED" || !!rep.delivered_to;
-        const status: "DELIVERED" | "SENT" | "QUEUED" | "FAILED" = isDelivered ? "DELIVERED" : "QUEUED";
+        const isPortalDelivered = Boolean(rep.delivered_datetime && /portal|doctor|emr|ward/i.test(rep.delivered_to || ""));
+        const emailDeliveryStatus = String((rep as any).email_delivery_status || "PENDING");
+        const status: "DELIVERED" | "SENT" | "QUEUED" | "FAILED" = emailDeliveryStatus === "SENT" ? "SENT" : isPortalDelivered ? "DELIVERED" : "QUEUED";
 
-        const dispatchId = `DSP-${9000 + idx + 1}`;
-        const recipient = rep.delivered_to || `${doctorName} (Internal Medicine)`;
+        const dispatchId = rep.lab_report_id;
+        const recipient = rep.delivered_to || doctorName;
         const channel: "EMR / Doctor" | "Patient Portal" | "Email PDF" | "ICU / Ward" =
           rep.delivered_to?.includes("Patient") ? "Patient Portal" : "EMR / Doctor";
 
@@ -423,7 +300,7 @@ export default function ReportTransfer() {
 
         const deliveredTimeStr = rep.delivered_datetime
           ? new Date(rep.delivered_datetime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-          : "11:35 AM";
+          : "—";
 
         const rawTargetDate = (orderItem as any)?.target_date || (order as any)?.target_date || (rep as any)?.target_date;
         const targetDateIso = normalizeToIsoDate(rawTargetDate) || undefined;
@@ -431,8 +308,9 @@ export default function ReportTransfer() {
 
         mappedTransfers.push({
           id: rep.lab_report_id,
+          emailReportId: rep.lab_report_id,
           dispatchId,
-          reportId: rep.report_number || `RPT-${rep.lab_report_id.slice(-6)}`,
+          reportId: rep.report_number || rep.lab_report_id,
           barcode: sampleBarcode,
           sampleId: sampleBarcode,
           patientId,
@@ -451,12 +329,14 @@ export default function ReportTransfer() {
           channel,
           dispatchedAt: deliveredTimeStr,
           status,
-          ackDetails: isDelivered ? "Delivered and acknowledged in portal" : "Pending dispatch queue",
+          ackDetails: emailDeliveryStatus === "SENT" ? "Patient email sent" : isPortalDelivered ? "Portal delivery recorded" : "Approved report pending email delivery",
+          portalStatus: isPortalDelivered ? "DELIVERED" : "PENDING",
+          emailDeliveryStatus,
           collectedOn: formatReportDate((orderItem as any)?.created_at || order?.order_datetime),
           reportedOn: formatReportDate(rep.generated_datetime || rep.created_at),
-          clinicalRemarks: parsedMeta?.text || commentString || "All parameters evaluated. Laboratory diagnostics complete.",
-          clinicalCorrelation: parsedMeta?.clinicalCorrelation || "Correlate clinically with physical findings and history.",
-          parameters: parsedMeta?.parameters && parsedMeta.parameters.length > 0 ? parsedMeta.parameters : DEFAULT_CBC_PARAMETERS,
+          clinicalRemarks: parsedMeta?.text || commentString || "",
+          clinicalCorrelation: parsedMeta?.clinicalCorrelation || "",
+          parameters: Array.isArray(parsedMeta?.parameters) ? parsedMeta.parameters : [],
           targetDate,
           targetDateIso,
           transferTimestamp: (() => {
@@ -466,174 +346,8 @@ export default function ReportTransfer() {
         });
       });
 
-      // 2. Map backend items that have had reports generated (item_status === "Report Generated" or approved in localStorage)
-      const reportedOrderIds = new Set(dbReports.map((r) => r.lab_order_id));
-      items.forEach((item, idx) => {
-        if (reportedOrderIds.has(item.lab_order_id)) return;
-        const rawStatus = (item.item_status || "").toUpperCase();
-
-        const isApprovedInStorage = typeof window !== "undefined" && (
-          localStorage.getItem(`report_approved_item-${item.lab_order_item_id}`) === "GENERATED" ||
-          localStorage.getItem(`report_approved_${item.lab_order_item_id}`) === "GENERATED" ||
-          localStorage.getItem(`report_approved_${item.lab_order_id}`) === "GENERATED"
-        );
-
-        const isGenerated = rawStatus === "REPORT GENERATED" || isApprovedInStorage;
-
-        // STRICT REQUIREMENT: Only include items where a report has been GENERATED!
-        if (!isGenerated) return;
-
-        const parentOrder = orderMap.get(item.lab_order_id) || item.lab_order;
-        const patientId = parentOrder?.patient_history?.patient_id || parentOrder?.patient_history_id || `PAT00${idx + 1}`;
-        const patient = patientMap.get(patientId);
-
-        const patientName = patient
-          ? [patient.patient_first_name, patient.patient_middle_name, patient.patient_last_name].filter(Boolean).join(" ")
-          : `Patient ${patientId}`;
-        const age = patient?.patient_age || (patient?.patient_dob ? calculateAge(patient.patient_dob) : 30);
-        const gender = patient?.patient_gender || "Male";
-        const patientAgeGender = `${age} Years / ${gender}`;
-
-        const doctor = parentOrder?.employees;
-        const doctorName = doctor ? `Dr. ${doctor.first_name} ${doctor.last_name || ""}`.trim() : "Dr. Sarah Johnson";
-        const doctorEmail = (doctor as any)?.email || "doctor@hospital.com";
-
-        const testProfile = item.lab_test_master?.test_name || "Diagnostic Test";
-        const sampleBarcode =
-          item.sample_collection?.[0]?.barcode ||
-          item.barcode ||
-          (item.remarks?.match(/Barcode:\s*([A-Za-z0-9_-]+)/i)?.[1]) ||
-          getDisplayBarcode({ id: item.lab_order_item_id, requestId: item.lab_order_id });
-
-        const isDelivered = typeof window !== "undefined" && (
-          localStorage.getItem(`report_transferred_${item.lab_order_item_id}`) === "true" ||
-          localStorage.getItem(`report_transferred_${item.lab_order_id}`) === "true"
-        );
-
-        const rawTargetDate = (item as any)?.target_date || (parentOrder as any)?.target_date;
-        const targetDateIso = normalizeToIsoDate(rawTargetDate) || undefined;
-        const targetDate = formatTargetDate(rawTargetDate);
-
-        mappedTransfers.push({
-          id: `item-${item.lab_order_item_id}`,
-          dispatchId: `DSP-${9100 + idx + 1}`,
-          reportId: `RPT-${item.lab_order_item_id.slice(-6)}`,
-          barcode: sampleBarcode,
-          sampleId: sampleBarcode,
-          patientId,
-          patientPid: patient?.patient_id || patientId,
-          patientName,
-          patientAgeGender,
-          patientAvatar:
-            patient?.patient_photo_url ||
-            (patient as any)?.avatar ||
-            undefined,
-          patientEmail: patient?.patient_email || "",
-          doctorName,
-          doctorEmail,
-          testProfile,
-          recipient: `${doctorName} (Internal Medicine)`,
-          channel: "EMR / Doctor",
-          dispatchedAt: isDelivered ? "Dispatched" : "Queued",
-          status: isDelivered ? "DELIVERED" : "QUEUED",
-          ackDetails: isDelivered ? "Delivered and acknowledged in portal" : "Report generated. Ready for portal transfer.",
-          collectedOn: formatReportDate((item as any)?.created_at || parentOrder?.order_datetime),
-          reportedOn: formatReportDate((item as any)?.updated_at || new Date()),
-          clinicalRemarks: "Diagnostic results certified by Pathologist and ready for delivery.",
-          clinicalCorrelation: "Correlate with attending physician assessment.",
-          parameters: DEFAULT_CBC_PARAMETERS,
-          targetDate,
-          targetDateIso,
-          transferTimestamp: (() => {
-            const tStr = (item as any)?.updated_at || (item as any)?.created_at || parentOrder?.order_datetime;
-            return tStr ? new Date(tStr).getTime() : Date.now();
-          })(),
-        });
-      });
-
-      // Check any other sample completed & approved in Report Generation from registry
-      if (typeof window !== "undefined") {
-        const completedRegistry: any[] = JSON.parse(localStorage.getItem("completed_testing_samples") || "[]");
-        completedRegistry.forEach((cs, i) => {
-          const isApproved =
-            localStorage.getItem(`report_approved_${cs.id}`) === "GENERATED" ||
-            localStorage.getItem(`report_approved_rep-${cs.id}`) === "GENERATED" ||
-            localStorage.getItem(`report_approved_rep_RPT-${cs.sampleId || cs.id}`) === "GENERATED" ||
-            localStorage.getItem(`report_approved_smp_${cs.sampleId}`) === "GENERATED";
-          if (!isApproved) return;
-
-          const reportId = `RPT-${cs.sampleId || cs.id}`;
-          const alreadyInList = mappedTransfers.some(
-            (t) => t.id === cs.id || t.id === `item-${cs.id}` || t.id === `tx-${cs.id}` || t.reportId === reportId
-          );
-          if (alreadyInList) return;
-
-          const isDelivered =
-            localStorage.getItem(`report_transferred_${cs.id}`) === "true" ||
-            localStorage.getItem(`report_transferred_${reportId}`) === "true";
-
-          const rawTargetDate = cs.targetDate || cs.targetDateIso || cs.target_date;
-          const targetDateIso = normalizeToIsoDate(rawTargetDate) || undefined;
-          const targetDate = formatTargetDate(rawTargetDate);
-
-          mappedTransfers.push({
-            id: `tx-${cs.id}`,
-            dispatchId: `DSP-${9300 + i}`,
-            reportId,
-            barcode: getDisplayBarcode({ id: cs.id, sampleId: cs.sampleId, barcode: cs.barcode }),
-            sampleId: cs.barcode || `SMP-${cs.id}`,
-            patientId: cs.patientId || "P000124",
-            patientPid: cs.patientId || "P000124",
-            patientName: cs.patientName || "Patient",
-            patientAgeGender: "32 Years / Male",
-            patientAvatar: undefined,
-            patientEmail: "patient@email.com",
-            doctorName: "Dr. Sarah Johnson",
-            doctorEmail: "doctor@hospital.com",
-            testProfile: cs.testName || "Diagnostic Test",
-            recipient: "Dr. Sarah Johnson (Internal Medicine)",
-            channel: "EMR / Doctor",
-            dispatchedAt: isDelivered ? "Dispatched" : "Queued",
-            status: isDelivered ? "DELIVERED" : "QUEUED",
-            ackDetails: isDelivered ? "Delivered and acknowledged in portal" : "Report generated. Ready for portal transfer.",
-            collectedOn: formatReportDate(cs.receivedDate || new Date()),
-            reportedOn: formatReportDate(new Date()),
-            clinicalRemarks: cs.testResult || "Diagnostic test certified by Pathologist.",
-            clinicalCorrelation: "Correlate with attending physician assessment.",
-            parameters: cs.parameters ? cs.parameters.map((p: any) => ({
-              parameter: p.parameter || "Parameter",
-              result: String(p.result || "0.0"),
-              unit: p.unit || "",
-              referenceRange: p.referenceRange || "Normal",
-              status: ((p.status || "NORMAL").toUpperCase() === "COMPLETED" ? "NORMAL" : (p.status || "NORMAL").toUpperCase()) as any,
-            })) : DEFAULT_CBC_PARAMETERS,
-            targetDate,
-            targetDateIso,
-          });
-        });
-      }
-
-      
-      // 5. Final strict filter: ONLY reports that have been GENERATED are allowed in Report Transfer!
-      const generatedOnlyTransfers = mappedTransfers.filter((t) => {
-        // Any database report is generated
-        if (dbReports.some((r) => r.lab_report_id === t.id || r.report_number === t.reportId)) return true;
-                // Check localStorage approval
-        const rawId = t.id.replace("item-", "").replace("tx-", "").replace("rep-", "");
-        if (
-          localStorage.getItem(`report_approved_${rawId}`) === "GENERATED" ||
-          localStorage.getItem(`report_approved_${t.id}`) === "GENERATED" ||
-          localStorage.getItem(`report_approved_rep_${t.reportId}`) === "GENERATED" ||
-          localStorage.getItem(`report_approved_smp_${t.sampleId}`) === "GENERATED"
-        ) {
-          return true;
-        }
-        // Backend order item is REPORT GENERATED
-        const matchingItem = items.find((it) => it.lab_order_item_id === rawId);
-        if (matchingItem && (matchingItem.item_status || "").toUpperCase() === "REPORT GENERATED") return true;
-
-        return false;
-      });
+      // Only persisted, approved lab_report rows are eligible for delivery.
+      const generatedOnlyTransfers = mappedTransfers;
 
       if (generatedOnlyTransfers.length > 0) {
         generatedOnlyTransfers.sort(compareTransferItems);
@@ -651,12 +365,20 @@ export default function ReportTransfer() {
       console.error("Error fetching transfer records:", err);
       setFetchError(err.message || "Failed to load real transfer data");
     } finally {
+      transferFetchInProgressRef.current = false;
       setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchRealData();
+    void fetchRealData();
+    const refresh = () => void fetchRealData();
+    const timer = window.setInterval(refresh, 30_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
   }, [fetchRealData]);
 
   // Workflow View Mode: "table" | "forward" | "preview"
@@ -667,11 +389,12 @@ export default function ReportTransfer() {
   const [selectedTransfer, setSelectedTransfer] = useState<TransferItem | null>(null);
 
   // Forward Screen Recipient Controls
-  const [sendToPatient, setSendToPatient] = useState(true);
-  const [sendToDoctor, setSendToDoctor] = useState(true);
+  const [sendToPatient, setSendToPatient] = useState(false);
+  const [sendToDoctor, setSendToDoctor] = useState(false);
   const [sendToEmail, setSendToEmail] = useState(true);
   const [emailConsentConfirmed, setEmailConsentConfirmed] = useState(false);
   const [registeredEmail, setRegisteredEmail] = useState<string | null>(null);
+  const [emailPatientId, setEmailPatientId] = useState<string | null>(null);
   const [emailInput, setEmailInput] = useState("");
   const [emailConfigured, setEmailConfigured] = useState(false);
   const [emailConfigurationMessage, setEmailConfigurationMessage] = useState<string | null>(null);
@@ -683,42 +406,61 @@ export default function ReportTransfer() {
   const [emailLoadError, setEmailLoadError] = useState<string | null>(null);
   const [isEmailSending, setIsEmailSending] = useState(false);
   const [isEmailUpdating, setIsEmailUpdating] = useState(false);
+  // Guards against a slow response for a previously selected report replacing
+  // the email shown for the report that is currently selected.
+  const emailLoadRequestRef = useRef(0);
 
-  const loadEmailRecipient = useCallback(async (transfer: TransferItem) => {
-    setRegisteredEmail(null);
-    setEmailInput("");
+  const loadEmailRecipient = useCallback(async (transfer: TransferItem, savedEmail?: string) => {
+    const requestId = ++emailLoadRequestRef.current;
+    setRegisteredEmail(savedEmail ?? null);
+    setEmailPatientId(null);
+    setEmailInput(savedEmail ?? "");
     setEmailConfigured(false);
     setEmailConfigurationMessage(null);
     setEmailLoadError(null);
     setEmailStatus({ status: "PENDING", updatedAt: new Date().toISOString() });
-    if (transfer.id.startsWith("tx-") || transfer.id.startsWith("item-")) {
+    setEmailConsentConfirmed(false);
+    if (!transfer.emailReportId) {
       setEmailLoadError("Email delivery is available only for a saved lab report.");
       return;
     }
 
     try {
       setEmailLoading(true);
-      const { data } = await labReportApi.getEmailRecipient(transfer.id);
-      setRegisteredEmail(data.data.emailAddress);
-      setEmailInput(data.data.emailAddress ?? "");
+      const { data } = await labReportApi.getEmailRecipient(transfer.emailReportId);
+      if (requestId !== emailLoadRequestRef.current) return;
+      const resolvedEmail = data.data.emailAddress ?? "";
+      setRegisteredEmail(resolvedEmail || null);
+      setTransfers((previous) =>
+        previous.map((item) => (item.id === transfer.id ? { ...item, patientEmail: resolvedEmail } : item)),
+      );
+      setSelectedTransfer((previous) =>
+        previous?.id === transfer.id ? { ...previous, patientEmail: resolvedEmail } : previous,
+      );
+      setEmailPatientId(data.data.patientId);
+      setEmailInput(resolvedEmail);
       setEmailConfigured(data.data.configured);
       setEmailConfigurationMessage(data.data.configurationMessage);
       setEmailLoadError(data.data.recipientError);
       setEmailStatus(data.data.status);
       setEmailConsentConfirmed(data.data.consented);
+      // A report already accepted by SMTP is not sent again from this screen.
+      if (data.data.status.status === "SENT") setSendToEmail(false);
     } catch (error: any) {
+      if (requestId !== emailLoadRequestRef.current) return;
+      setEmailPatientId(transfer.patientPid || transfer.patientId || null);
       setEmailLoadError(
         error?.response?.data?.message || "Could not load the patient's registered email for this report.",
       );
     } finally {
-      setEmailLoading(false);
+      if (requestId === emailLoadRequestRef.current) setEmailLoading(false);
     }
   }, []);
 
   const handleOpenForward = (transfer: TransferItem) => {
     setSelectedTransfer(transfer);
-    setSendToPatient(true);
-    setSendToDoctor(true);
+    setSendToPatient(false);
+    setSendToDoctor(false);
     setSendToEmail(true);
     setEmailConsentConfirmed(false);
     setViewMode("forward");
@@ -750,7 +492,7 @@ export default function ReportTransfer() {
       setEmailLoadError(emailConfigurationMessage || "Email delivery is not configured on the backend.");
       return false;
     }
-    if (!selectedTransfer.id || selectedTransfer.id.startsWith("tx-") || selectedTransfer.id.startsWith("item-")) {
+    if (!selectedTransfer.emailReportId) {
       setEmailLoadError("Email delivery is available only for a saved lab report.");
       return false;
     }
@@ -759,7 +501,7 @@ export default function ReportTransfer() {
     setEmailStatus({ status: "PROCESSING", updatedAt: new Date().toISOString() });
     setEmailLoadError(null);
     try {
-      const { data } = await labReportApi.sendEmail(selectedTransfer.id, true);
+      const { data } = await labReportApi.sendEmail(selectedTransfer.emailReportId, true);
       setEmailStatus(data.data.status);
       toast({
         title: "Email Report Sent",
@@ -771,7 +513,7 @@ export default function ReportTransfer() {
         error?.response?.data?.message || error?.message || "Email report send failed.";
       setEmailLoadError(message);
       try {
-        const { data } = await labReportApi.getEmailRecipient(selectedTransfer.id);
+        const { data } = await labReportApi.getEmailRecipient(selectedTransfer.emailReportId!);
         setEmailStatus(data.data.status);
       } catch {
         setEmailStatus({
@@ -792,13 +534,34 @@ export default function ReportTransfer() {
   };
 
   const updatePatientEmail = async () => {
-    if (!selectedTransfer || !emailInput.trim()) return;
+    if (!selectedTransfer || isEmailUpdating) return;
+    const email = emailInput.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setEmailLoadError("Enter a valid patient email address before saving.");
+      return;
+    }
+
+    /* The patient id returned by GET /lab-report/:id/email is resolved from
+       lab_report -> lab_order -> patient_history, so a correction is always
+       saved against the patient this report belongs to. */
+    const patientId = emailPatientId;
+    if (!patientId) {
+      setEmailLoadError("Could not identify the patient linked to this report.");
+      return;
+    }
+
     setIsEmailUpdating(true);
     setEmailLoadError(null);
     try {
-      await patientApi.updateEmail(selectedTransfer.patientId, emailInput.trim());
-      toast({ title: "Patient email updated", description: "The registered email is ready for report delivery." });
-      await loadEmailRecipient(selectedTransfer);
+      await patientApi.updateEmail(patientId, email);
+      setTransfers((prev) =>
+        prev.map((t) => (t.id === selectedTransfer.id ? { ...t, patientEmail: email } : t)),
+      );
+      toast({
+        title: "Patient email saved",
+        description: "The registered email is ready for report delivery.",
+      });
+      await loadEmailRecipient(selectedTransfer, email);
     } catch (error: any) {
       const message = error?.response?.data?.message || "Could not update the patient's email.";
       setEmailLoadError(message);
@@ -810,6 +573,14 @@ export default function ReportTransfer() {
 
   const handleSendReport = async () => {
     if (!selectedTransfer) return;
+    if (!sendToEmail) {
+      toast({
+        title: "Select Patient Email",
+        description: "This action sends the report by patient email. Portal delivery is recorded separately and is not triggered here.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (!sendToPatient && !sendToDoctor && !sendToEmail) {
       toast({
         title: "No Recipients Selected",
@@ -819,7 +590,16 @@ export default function ReportTransfer() {
       });
       return;
     }
-    if (sendToEmail) {
+    if (sendToEmail && emailStatus.status !== "SENT") {
+      if (emailDirty) {
+        toast({
+          title: "Save the Email First",
+          description:
+            "The patient email was edited but not saved. Choose Save Email before sending the report.",
+          variant: "destructive",
+        });
+        return;
+      }
       if (!registeredEmail || emailLoading) {
         toast({
           title: "Email Address Unavailable",
@@ -841,131 +621,24 @@ export default function ReportTransfer() {
       if (!sent) return;
     }
 
-    const nowTime = new Date().toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-
-    const recipientList: string[] = [];
-    if (sendToPatient) recipientList.push("Patient Portal");
-    if (sendToDoctor) recipientList.push("Doctor Portal");
-    if (sendToEmail) recipientList.push("Patient Email");
-
-    const deliveredToStr = recipientList.join(" | ") || selectedTransfer.recipient;
-
-    if (
-      (sendToPatient || sendToDoctor) &&
-      !selectedTransfer.id.startsWith("tx-") &&
-      !selectedTransfer.id.startsWith("item-")
-    ) {
-      try {
-        await labReportApi.transfer(selectedTransfer.id, {
-          delivered_to: deliveredToStr,
-          delivered_datetime: new Date().toISOString(),
-          report_status: "DELIVERED",
-        });
-      } catch (err: any) {
-        console.error("Failed to update report transfer in DB:", err);
-      }
-    }
-
-    try {
-      localStorage.setItem(`report_transferred_${selectedTransfer.id}`, "true");
-      localStorage.setItem(`report_transferred_${selectedTransfer.reportId}`, "true");
-      const rawId = selectedTransfer.id.replace("item-", "").replace("tx-", "");
-      localStorage.setItem(`report_transferred_${rawId}`, "true");
-    } catch {}
-
-    setTransfers((prev) =>
-      prev.map((t) =>
-        t.id === selectedTransfer.id
-          ? {
-              ...t,
-              status: "SENT",
-              dispatchedAt: nowTime,
-              ackDetails: sendToEmail
-                ? `Email accepted by SMTP for ${registeredEmail}`
-                : "Delivered via automated portal forwarder",
-            }
-          : t,
-      ),
-    );
-
-    if (recipientList.length > 0) {
-      toast({
-        title: sendToEmail ? "Report Email Sent" : "Report Forwarded Successfully",
-        description: `Report ${selectedTransfer.reportId} sent to: ${recipientList.join(", ")}.`,
-      });
-    }
-
+    await fetchRealData();
     setViewMode("table");
   };
 
-  const handleResend = async (id: string) => {
-    const nowTime = new Date().toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-
-    if (!id.startsWith("tx-") && !id.startsWith("item-")) {
-      try {
-        await labReportApi.transfer(id, {
-          delivered_to: "Resent to Portal",
-          delivered_datetime: new Date().toISOString(),
-          report_status: "DELIVERED",
-        });
-      } catch (err: any) {
-        console.error("Failed to re-transmit report in DB:", err);
-      }
-    }
-
-    setTransfers((prev) =>
-      prev.map((t) =>
-        t.id === id
-          ? {
-              ...t,
-              status: "DELIVERED",
-              dispatchedAt: nowTime,
-              ackDetails: "Successfully re-transmitted and acknowledged.",
-            }
-          : t,
-      ),
-    );
+  const handleResend = async (_id: string) => {
     toast({
-      title: "Dispatch Successful",
-      description: "Report transmitted to recipient EMR/channel.",
+      title: "Portal delivery unavailable",
+      description: "This action cannot transmit a portal report. No portal or email delivery status was changed.",
+      variant: "destructive",
     });
   };
 
   const handleBatchSync = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const queuedReports = transfers.filter(
-      (t) => (t.status === "QUEUED" || t.status === "FAILED") && !t.id.startsWith("tx-") && !t.id.startsWith("item-")
-    );
-
-    if (queuedReports.length > 0) {
-      await Promise.allSettled(
-        queuedReports.map((t) =>
-          labReportApi.transfer(t.id, {
-            delivered_to: t.recipient,
-            delivered_datetime: new Date().toISOString(),
-            report_status: "DELIVERED",
-          })
-        )
-      );
-    }
-
-    setTransfers((prev) =>
-      prev.map((t) =>
-        t.status === "QUEUED" || t.status === "FAILED"
-          ? { ...t, status: "DELIVERED", dispatchedAt: "Just now" }
-          : t,
-      ),
-    );
     toast({
-      title: "Batch EMR Sync Completed",
-      description:
-        "All queued and pending laboratory reports have been pushed to EMR.",
+      title: "Portal batch sync unavailable",
+      description: "No portal dispatcher is connected. No delivery status was changed.",
+      variant: "destructive",
     });
   };
 
@@ -1005,12 +678,12 @@ export default function ReportTransfer() {
     [transfers],
   );
   const transferredCount = useMemo(
-    () => transfers.filter((t) => t.status === "DELIVERED" || t.status === "SENT").length,
-    [transfers],
+    () => queueStats.transferred,
+    [queueStats.transferred],
   );
   const pendingTransferCount = useMemo(
-    () => transfers.filter((t) => t.status !== "DELIVERED" && t.status !== "SENT").length,
-    [transfers],
+    () => queueStats.pending,
+    [queueStats.pending],
   );
 
   /* ---------- Admin Dashboard Horizontal KPI Track Scroll State ---------- */
@@ -1054,7 +727,7 @@ export default function ReportTransfer() {
         id: "total-dispatches",
         label: "Total Dispatches",
         subLabel: "Reports in dispatch pipeline",
-        value: transfers.length,
+        value: queueStats.totalDispatches,
         tag: "Total",
         bg: "#D6E3FF",
         valueColor: "#00488D",
@@ -1090,13 +763,17 @@ export default function ReportTransfer() {
         onClick: () => setStatusFilter((prev) => (prev === "QUEUED" ? "ALL" : "QUEUED")),
       },
     ],
-    [transfers.length, transferredCount, pendingTransferCount, statusFilter]
+    [transfers.length, queueStats.totalDispatches, transferredCount, pendingTransferCount, statusFilter]
   );
 
-  const activeParameters: DiagnosticParameter[] =
-    selectedTransfer?.parameters && selectedTransfer.parameters.length > 0
-      ? selectedTransfer.parameters
-      : DEFAULT_CBC_PARAMETERS;
+  const activeParameters: DiagnosticParameter[] = selectedTransfer?.parameters || [];
+
+  const emailInputValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput.trim());
+  const emailDirty =
+    emailInput.trim().toLowerCase() !== (registeredEmail ?? "").trim().toLowerCase();
+  const emailEditableReport =
+    !!selectedTransfer?.emailReportId;
+  const showEmailSave = emailEditableReport && !emailLoading && (emailDirty || !registeredEmail);
 
   return (
     <div className="min-h-screen flex bg-white text-gray-900 antialiased selection:bg-blue-100 font-sans">
@@ -1436,7 +1113,7 @@ export default function ReportTransfer() {
                   <button
                     onClick={() => {
                       if (!selectedTransfer) return;
-                      const certifiedParameters = (selectedTransfer.parameters || DEFAULT_CBC_PARAMETERS).map((p) => ({
+                      const certifiedParameters = (selectedTransfer.parameters || []).map((p) => ({
                         parameter: p.parameter,
                         result: p.result,
                         unit: p.unit || resolveStandardParameterUnit(p.parameter, selectedTransfer.testProfile),
@@ -1666,8 +1343,8 @@ export default function ReportTransfer() {
                           </p>
                         </div>
                       </div>
-                      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wide bg-[#e6f8ee] text-[#16a34a]">
-                        SENT
+                      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wide bg-slate-100 text-slate-600">
+                        {selectedTransfer.portalStatus === "DELIVERED" ? "DELIVERED" : "PENDING"}
                       </span>
                     </div>
 
@@ -1693,8 +1370,8 @@ export default function ReportTransfer() {
                           </p>
                         </div>
                       </div>
-                      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wide bg-[#e6f8ee] text-[#16a34a]">
-                        SENT
+                      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wide bg-slate-100 text-slate-600">
+                        NOT SENT
                       </span>
                     </div>
 
@@ -1706,14 +1383,59 @@ export default function ReportTransfer() {
                             aria-label="Send to Patient Email"
                             checked={sendToEmail}
                             onChange={(event) => setSendToEmail(event.target.checked)}
-                            className="mt-1 h-4 w-4 rounded text-blue-600 focus:ring-blue-500 border-gray-300 cursor-pointer"
+                            disabled={emailStatus.status === "SENT" || isEmailSending}
+                            className="mt-1 h-4 w-4 rounded text-blue-600 focus:ring-blue-500 border-gray-300 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                             type="checkbox"
                           />
-                          <div>
+                          <div className="min-w-0 flex-1">
                             <h3 className="text-sm font-semibold text-gray-900">Patient Email</h3>
-                            <p className="text-xs text-gray-500 mt-1 font-mono">
-                              {emailLoading ? "Loading registered email..." : registeredEmail || "No registered email"}
+                            <label className="mt-1 block text-xs font-medium text-gray-700">
+                              <span className="sr-only">Patient Email</span>
+                              <input
+                                type="email"
+                                maxLength={254}
+                                value={emailInput}
+                                onChange={(event) => {
+                                  setEmailInput(event.target.value);
+                                  // Consent is recorded per address: editing the
+                                  // address clears the confirmation until staff
+                                  // explicitly confirm it again.
+                                  setEmailConsentConfirmed(false);
+                                }}
+                                placeholder={
+                                  emailLoading
+                                    ? "Loading registered email..."
+                                    : "No registered email on file"
+                                }
+                                disabled={emailLoading || isEmailUpdating || !emailEditableReport}
+                                className="w-full max-w-md rounded-md border border-gray-300 px-3 py-2 text-sm font-mono disabled:bg-gray-50 disabled:text-gray-500"
+                                autoComplete="email"
+                              />
+                            </label>
+                            <p className="mt-1 text-xs text-gray-500">
+                              {emailLoading
+                                ? "Loading the patient's registered email..."
+                                : !emailEditableReport
+                                  ? "Email delivery is available only for a saved lab report."
+                                  : registeredEmail
+                                    ? "Loaded automatically from this patient's record. Edit and save if a correction is needed."
+                                    : "No registered email is on file for this patient. Enter the correct address and choose Save Email before sending."}
                             </p>
+                            {showEmailSave && (
+                              <button
+                                type="button"
+                                onClick={() => void updatePatientEmail()}
+                                disabled={isEmailUpdating || !emailInputValid}
+                                className="mt-2 rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {isEmailUpdating ? "Saving..." : "Save Email"}
+                              </button>
+                            )}
+                            {emailStatus.status === "SENT" && (
+                              <p className="text-xs text-green-700 mt-1">
+                                Already delivered to the registered email; no further send is needed.
+                              </p>
+                            )}
                           </div>
                         </div>
                         <span
@@ -1730,29 +1452,6 @@ export default function ReportTransfer() {
                           {isEmailSending ? "Sending" : emailStatus.status}
                         </span>
                       </div>
-                      {!registeredEmail && !emailLoading && (
-                        <div className="mt-3 flex flex-wrap items-end gap-2">
-                          <label className="min-w-[220px] flex-1 text-xs font-medium text-gray-700">
-                            Add registered email
-                            <input
-                              type="email"
-                              maxLength={254}
-                              value={emailInput}
-                              onChange={(event) => setEmailInput(event.target.value)}
-                              className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
-                              autoComplete="email"
-                            />
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => void updatePatientEmail()}
-                            disabled={isEmailUpdating || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput.trim())}
-                            className="rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            {isEmailUpdating ? "Saving..." : "Save Email"}
-                          </button>
-                        </div>
-                      )}
                       {emailConfigurationMessage && (
                         <p className="mt-3 text-xs text-amber-800">{emailConfigurationMessage}</p>
                       )}
@@ -1761,6 +1460,15 @@ export default function ReportTransfer() {
                       )}
                       {emailStatus.error && !emailLoadError && (
                         <p className="mt-3 text-xs text-rose-700" role="alert">{emailStatus.error}</p>
+                      )}
+                      {emailStatus.updatedAt && emailStatus.status !== "PENDING" && (
+                        <p className="mt-2 text-xs text-gray-500">
+                          {emailStatus.status === "SENT" && emailStatus.sentAt
+                            ? `Sent ${new Date(emailStatus.sentAt).toLocaleString()}`
+                            : emailStatus.status === "FAILED" && emailStatus.failedAt
+                              ? `Failed ${new Date(emailStatus.failedAt).toLocaleString()}`
+                              : `Last updated ${new Date(emailStatus.updatedAt).toLocaleString()}`}
+                        </p>
                       )}
                       <label className="mt-3 flex items-start gap-2 text-xs text-gray-600">
                         <input
@@ -2258,6 +1966,9 @@ export default function ReportTransfer() {
                                       · Target: {t.targetDate}
                                     </span>
                                   )}
+                                </div>
+                                <div className="mt-1 text-[10px] text-slate-500">
+                                  PDF: SAVED · Approval: APPROVED · Portal: {t.portalStatus || "PENDING"} · Email: {t.emailDeliveryStatus || "PENDING"}
                                 </div>
                               </td>
                               <td className="py-5 px-6">

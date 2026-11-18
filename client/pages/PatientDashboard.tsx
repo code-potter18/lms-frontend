@@ -114,8 +114,8 @@ export default function PatientDashboard() {
             <p className="mt-1 text-sm leading-6 text-slate-600">
               Lab staff will create your order when you visit. Technicians
               process the sample, and the pathologist verifies the report.
-              Final reports continue to be delivered through the existing
-              WhatsApp workflow.
+              Final reports are sent by email to the address registered at
+              your visit.
             </p>
           </div>
         </section>

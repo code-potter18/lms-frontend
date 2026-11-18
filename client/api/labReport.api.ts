@@ -56,6 +56,17 @@ export interface LabReportRecord {
     patient_history?: {
       patient_history_id: string;
       patient_id: string;
+      patient_bio_data?: {
+        patient_id: string;
+        patient_first_name?: string | null;
+        patient_middle_name?: string | null;
+        patient_last_name?: string | null;
+        patient_dob?: string | null;
+        patient_age?: number | null;
+        patient_gender?: string | null;
+        patient_email?: string | null;
+        patient_photo_url?: string | null;
+      } | null;
     } | null;
     employees?: {
       employee_id: string;
@@ -90,6 +101,14 @@ export interface LabReportRecord {
       }[];
     }[];
   } | null;
+}
+
+export interface LabReportTransferQueue {
+  reports: LabReportRecord[];
+  emailDeliveryAvailable: boolean;
+  totalDispatches: number;
+  transferred: number;
+  pending: number;
 }
 
 export type WhatsAppReportStatus =
@@ -127,6 +146,9 @@ export interface LabReportEmailDeliveryStatus {
 export const labReportApi = {
   getAll: () =>
     API.get<{ success: boolean; data: LabReportRecord[] }>("/lab-report"),
+
+  getTransferQueue: () =>
+    API.get<{ success: boolean; data: LabReportTransferQueue }>("/lab-report/transfer-queue"),
 
   getById: (id: string) =>
     API.get<{ success: boolean; data: LabReportRecord }>(

@@ -6,6 +6,7 @@ import {
   Clock3,
   FlaskConical,
   Loader2,
+  Mail,
   MessageCircle,
   RefreshCw,
   XCircle,
@@ -16,6 +17,7 @@ import {
   labOrderApi,
 } from "@/api/labOrder.api";
 import {
+  LabReportEmailDeliveryStatus,
   LabReportRecord,
   LabReportWhatsAppStatus,
   labReportApi,
@@ -43,6 +45,19 @@ interface WhatsAppRecipient {
   consented: boolean;
   status: LabReportWhatsAppStatus;
 }
+
+interface EmailRecipient {
+  patientId: string;
+  emailAddress: string | null;
+  recipientError: string | null;
+  configured: boolean;
+  configurationMessage: string | null;
+  consented: boolean;
+  status: LabReportEmailDeliveryStatus;
+}
+
+/* WhatsApp delivery is retained but disabled unless explicitly enabled. */
+const whatsAppEnabled = import.meta.env.VITE_WHATSAPP_ENABLED === "true";
 
 const formatDate = (value?: string | null) => {
   if (!value) return "Not recorded";
@@ -206,6 +221,8 @@ export default function LabOrderTracking() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [whatsAppError, setWhatsAppError] = useState("");
+  const [emailDelivery, setEmailDelivery] = useState<EmailRecipient | null>(null);
+  const [emailError, setEmailError] = useState("");
   const [sending, setSending] = useState(false);
 
   const loadOrder = useCallback(async (background = false) => {
@@ -230,16 +247,33 @@ export default function LabOrderTracking() {
       }
       setReport(foundReport);
       setWhatsAppError("");
+      setEmailError("");
       if (foundReport) {
         try {
-          const recipientResponse = await labReportApi.getWhatsAppRecipient(foundReport.lab_report_id);
-          setWhatsApp(recipientResponse.data.data);
+          const emailResponse = await labReportApi.getEmailRecipient(foundReport.lab_report_id);
+          setEmailDelivery(emailResponse.data.data);
         } catch (requestError) {
+          setEmailDelivery(null);
+          setEmailError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Email delivery status is unavailable.",
+          );
+        }
+        if (whatsAppEnabled) {
+          try {
+            const recipientResponse = await labReportApi.getWhatsAppRecipient(foundReport.lab_report_id);
+            setWhatsApp(recipientResponse.data.data);
+          } catch (requestError) {
+            setWhatsApp(null);
+            setWhatsAppError(requestError instanceof Error ? requestError.message : "WhatsApp status is unavailable.");
+          }
+        } else {
           setWhatsApp(null);
-          setWhatsAppError(requestError instanceof Error ? requestError.message : "WhatsApp status is unavailable.");
         }
       } else {
         setWhatsApp(null);
+        setEmailDelivery(null);
       }
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to load this lab order.");
@@ -294,22 +328,25 @@ export default function LabOrderTracking() {
     detail: whatsApp?.status.status ?? (report?.delivered_datetime ? "Transferred" : "Awaiting approved report"),
   };
 
-  const stages = useMemo<WorkflowStage[]>(() => [
-    {
-      label: "Patient registration / lab order creation",
-      status: order ? "COMPLETED" : "PENDING",
-      timestamp: order?.order_datetime ?? order?.created_at,
-      responsible: order?.employees
-        ? [order.employees.first_name, order.employees.last_name].filter(Boolean).join(" ")
-        : order?.doctor_employee_id,
-      detail: "Walk-in orders use the existing patient-history relationship; no doctor appointment is required.",
-    },
-    sampleStage,
-    verificationStage,
-    testingStage,
-    reportStage,
-    whatsappStage,
-  ], [order, sampleStage, verificationStage, testingStage, reportStage, whatsappStage]);
+  const stages = useMemo<WorkflowStage[]>(() => {
+    const workflow: WorkflowStage[] = [
+      {
+        label: "Patient registration / lab order creation",
+        status: order ? "COMPLETED" : "PENDING",
+        timestamp: order?.order_datetime ?? order?.created_at,
+        responsible: order?.employees
+          ? [order.employees.first_name, order.employees.last_name].filter(Boolean).join(" ")
+          : order?.doctor_employee_id,
+        detail: "Walk-in orders use the existing patient-history relationship; no doctor appointment is required.",
+      },
+      sampleStage,
+      verificationStage,
+      testingStage,
+      reportStage,
+    ];
+    if (whatsAppEnabled) workflow.push(whatsappStage);
+    return workflow;
+  }, [order, sampleStage, verificationStage, testingStage, reportStage, whatsappStage]);
 
   const sendRetry = async () => {
     if (!report || !whatsApp?.consented || !(report.approved_by || report.approved_datetime)) return;
@@ -357,6 +394,8 @@ export default function LabOrderTracking() {
     Boolean(report?.approved_by || report?.approved_datetime) &&
     Boolean(whatsApp?.consented) &&
     whatsappStatus === "FAILED";
+
+  const emailStatusValue = emailDelivery?.status.status ?? "PENDING";
 
   return (
     <div className="min-h-screen bg-slate-50 font-sans">
@@ -455,6 +494,7 @@ export default function LabOrderTracking() {
             )}
           </section>
 
+          {whatsAppEnabled && (
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="mb-4 flex items-center gap-2 text-base font-semibold text-slate-900"><MessageCircle className="h-5 w-5 text-green-700" /> WhatsApp report delivery</h2>
             {whatsAppError && <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{whatsAppError}</p>}
@@ -484,6 +524,60 @@ export default function LabOrderTracking() {
                 )}
                 {whatsApp && !whatsApp.consented && (
                   <p className="mt-3 text-xs text-amber-700">Sending remains disabled until patient consent is recorded in the existing consent workflow.</p>
+                )}
+              </>
+            )}
+          </section>
+          )}
+
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h2 className="mb-4 flex items-center gap-2 text-base font-semibold text-slate-900"><Mail className="h-5 w-5 text-blue-700" /> Email report delivery</h2>
+            {emailError && <p role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{emailError}</p>}
+            {!report ? (
+              <p className="text-sm text-slate-500">No lab report is recorded for this order yet.</p>
+            ) : (
+              <>
+                <dl className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                  <div><dt className="text-slate-500">Registered email</dt><dd className="break-all font-semibold text-slate-900">{emailDelivery?.emailAddress || patient?.patient_email || "Not recorded"}</dd></div>
+                  <div>
+                    <dt className="text-slate-500">Delivery status</dt>
+                    <dd>
+                      <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-bold ${
+                        emailStatusValue === "SENT"
+                          ? "bg-green-100 text-green-800"
+                          : emailStatusValue === "FAILED" || emailStatusValue === "UNKNOWN"
+                            ? "bg-rose-100 text-rose-700"
+                            : emailStatusValue === "PROCESSING"
+                              ? "bg-blue-100 text-blue-700"
+                              : "bg-slate-100 text-slate-600"
+                      }`}>
+                        {emailStatusValue}
+                      </span>
+                    </dd>
+                  </div>
+                  <div><dt className="text-slate-500">Employee approval</dt><dd className="font-semibold text-slate-900">{report.approved_by || report.approved_datetime ? "Approved" : "Pending"}</dd></div>
+                  <div><dt className="text-slate-500">Last update</dt><dd className="font-semibold text-slate-900">{formatDate(emailDelivery?.status.updatedAt)}</dd></div>
+                  <div><dt className="text-slate-500">Sent at</dt><dd className="font-semibold text-slate-900">{formatDate(emailDelivery?.status.sentAt)}</dd></div>
+                  <div><dt className="text-slate-500">Failed at</dt><dd className="font-semibold text-slate-900">{formatDate(emailDelivery?.status.failedAt)}</dd></div>
+                </dl>
+                {(emailDelivery?.status.error || emailDelivery?.recipientError || (!emailDelivery?.configured && emailDelivery?.configurationMessage)) && (
+                  <p className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                    {emailDelivery?.status.error || emailDelivery?.recipientError || emailDelivery?.configurationMessage}
+                  </p>
+                )}
+                {emailStatusValue === "FAILED" && (
+                  <button
+                    type="button"
+                    onClick={() => navigate("/lab/report-transfer")}
+                    className="mt-4 inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-800 hover:bg-blue-100"
+                  >
+                    Open Report Transfer to retry
+                  </button>
+                )}
+                {emailStatusValue === "UNKNOWN" && (
+                  <p className="mt-3 text-xs text-amber-700">
+                    The SMTP outcome is unknown. Automatic retry is blocked to prevent duplicate delivery; verify the mailbox before further action.
+                  </p>
                 )}
               </>
             )}

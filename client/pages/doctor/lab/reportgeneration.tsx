@@ -75,6 +75,8 @@ export interface ReportItem {
   reportFile?: string | null;
   sentOn?: string;
   deliveredOn?: string;
+  persisted?: boolean;
+  portalDeliveredOn?: string;
   targetDate?: string;
   targetDateIso?: string;
 }
@@ -733,7 +735,7 @@ export default function ReportGeneration() {
           patientPid: patient?.patient_id || patientId,
           patientName,
           patientAgeGender,
-          patientEmail: patient?.patient_email || `${patientName.toLowerCase().replace(/\s+/g, ".")}@email.com`,
+          patientEmail: patient?.patient_email || "",
           doctorName,
           doctorEmail,
           testPanel,
@@ -861,8 +863,8 @@ export default function ReportGeneration() {
                 (rep.report_number ? localStorage.getItem(`report_pdf_${rep.report_number}`) : null)
               : null) ||
             null,
-          sentOn: rep.delivered_datetime ? formatReportDate(rep.delivered_datetime) : undefined,
-          deliveredOn: rep.delivered_datetime ? formatReportDate(rep.delivered_datetime) : undefined,
+          persisted: Boolean(rep.lab_report_id && rep.report_file),
+          portalDeliveredOn: rep.delivered_datetime ? formatReportDate(rep.delivered_datetime) : undefined,
           targetDate: targetDateFormatted,
           targetDateIso,
         });
@@ -1588,10 +1590,9 @@ export default function ReportGeneration() {
       hour: "2-digit",
       minute: "2-digit",
     });
-    const nowSent = nowFormatted;
-    const nowDelivered = nowFormatted;
     let reportSavedToBackend = false;
     let reportPersistenceMessage = "";
+    let actualSavedReportId: string | null = null;
 
     // 1. Mark all parameters approved for final diagnostic certification
     const certifiedParameters: QualityCheckParameter[] = (selectedReport.parameters || []).map((p) => ({
@@ -1638,87 +1639,9 @@ export default function ReportGeneration() {
       console.error("Failed to generate accredited PDF document:", pdfErr);
     }
 
-    // 3. Update React local states with PDF file data
-    setReports((prev) =>
-      prev.map((r) =>
-        r.id === selectedReport.id
-          ? {
-              ...r,
-              status: "GENERATED",
-              clinicalCorrelation,
-              approvalRemarks,
-              approverName,
-              approverRole,
-              approvalDate: approvalDateTime,
-              signatureUrl: digitalSignature,
-              reportFile: generatedPdfBase64 || r.reportFile,
-              parameters: certifiedParameters,
-              overallDecision: "Approved",
-              sentOn: nowSent,
-              deliveredOn: nowDelivered,
-            }
-          : r,
-      ),
-    );
-
-    const updated: ReportItem = {
-      ...selectedReport,
-      status: "GENERATED" as const,
-      clinicalCorrelation,
-      approvalRemarks,
-      approverName,
-      approverRole,
-      approvalDate: approvalDateTime,
-      signatureUrl: digitalSignature,
-      reportFile: generatedPdfBase64 || selectedReport.reportFile,
-      parameters: certifiedParameters,
-      overallDecision: "Approved",
-      sentOn: nowSent,
-      deliveredOn: nowDelivered,
-    };
-
-    setSelectedReport(updated);
-
     try {
       const rawId = selectedReport.id.replace("rep-", "").replace("item-", "");
-
-      // 4. Cache state and PDF in localStorage for instant retrieval & offline resilience
-      if (typeof window !== "undefined") {
-        try {
-          localStorage.setItem(`report_status_${selectedReport.id}`, "GENERATED");
-          localStorage.setItem(`report_status_${rawId}`, "GENERATED");
-          if (selectedReport.sampleId) {
-            localStorage.setItem(`report_status_${selectedReport.sampleId}`, "GENERATED");
-          }
-          if (selectedReport.reportId) {
-            localStorage.setItem(`report_status_${selectedReport.reportId}`, "GENERATED");
-          }
-          localStorage.setItem(`report_approved_${selectedReport.id}`, "GENERATED");
-          localStorage.setItem(`report_approved_rep_${selectedReport.reportId}`, "GENERATED");
-          if (selectedReport.sampleId) {
-            localStorage.setItem(`report_approved_smp_${selectedReport.sampleId}`, "GENERATED");
-          }
-          localStorage.setItem(`report_params_${selectedReport.id}`, JSON.stringify(certifiedParameters));
-          localStorage.setItem(`report_params_${rawId}`, JSON.stringify(certifiedParameters));
-
-          if (generatedPdfBase64) {
-            try {
-              localStorage.setItem(`report_pdf_${selectedReport.id}`, generatedPdfBase64);
-              localStorage.setItem(`report_pdf_${selectedReport.reportId}`, generatedPdfBase64);
-              localStorage.setItem(`report_pdf_${rawId}`, generatedPdfBase64);
-              if (selectedReport.sampleId) {
-                localStorage.setItem(`report_pdf_${selectedReport.sampleId}`, generatedPdfBase64);
-              }
-            } catch (storageQuotaErr) {
-              console.warn("Storage quota full for localStorage PDF cache:", storageQuotaErr);
-            }
-          }
-        } catch (storageErr) {
-          console.warn("Could not write to localStorage:", storageErr);
-        }
-      }
-
-      // 5. Store generated PDF in PostgreSQL database (lab_report table, report_file column)
+      // Local temporary sample rows are not persisted orders and cannot become saved reports.
       if (
         selectedReport.requestId &&
         !selectedReport.requestId.startsWith("TRF") &&
@@ -1729,7 +1652,7 @@ export default function ReportGeneration() {
           try {
             const response = await labReportApi.create({
               lab_order_id: selectedReport.requestId,
-              report_number: selectedReport.reportId,
+              report_number: selectedReport.reportId.startsWith("RPT-PENDING-") ? undefined : selectedReport.reportId,
               report_status: "Generated",
               report_file: generatedPdfBase64,
               digital_signature: digitalSignature || undefined,
@@ -1744,9 +1667,34 @@ export default function ReportGeneration() {
               }),
             });
             reportSavedToBackend =
-              response.data.success && !!response.data.data?.lab_report_id;
+              response.data.success &&
+              !!response.data.data?.lab_report_id &&
+              !!response.data.data?.report_file;
             if (!reportSavedToBackend) {
-              reportPersistenceMessage = "The backend did not confirm that the approved report was saved.";
+              reportPersistenceMessage = "The backend did not confirm both the real report ID and saved PDF. The report is not available for delivery.";
+            } else {
+              const saved = response.data.data;
+              actualSavedReportId = saved.lab_report_id;
+              const updated: ReportItem = {
+                ...selectedReport,
+                id: saved.lab_report_id,
+                reportId: saved.lab_report_id,
+                status: "GENERATED",
+                clinicalCorrelation,
+                approvalRemarks,
+                approverName,
+                approverRole,
+                approvalDate: approvalDateTime,
+                signatureUrl: digitalSignature,
+                reportFile: saved.report_file || generatedPdfBase64,
+                parameters: certifiedParameters,
+                overallDecision: "Approved",
+                persisted: true,
+                sentOn: undefined,
+                deliveredOn: undefined,
+              };
+              setSelectedReport(updated);
+              setReports((prev) => prev.map((item) => item.id === selectedReport.id ? updated : item));
             }
           } catch (error: any) {
             reportPersistenceMessage =
@@ -1761,6 +1709,19 @@ export default function ReportGeneration() {
       } else {
         reportPersistenceMessage =
           "This report is not linked to a persisted laboratory order and cannot be saved to the report archive.";
+      }
+
+      if (reportSavedToBackend && typeof window !== "undefined") {
+        try {
+          const savedId = selectedReport.id.startsWith("item-") ? "" : selectedReport.id;
+          localStorage.setItem(`report_status_${selectedReport.id}`, "GENERATED");
+          localStorage.setItem(`report_approved_${selectedReport.id}`, "GENERATED");
+          localStorage.setItem(`report_params_${selectedReport.id}`, JSON.stringify(certifiedParameters));
+          if (generatedPdfBase64) localStorage.setItem(`report_pdf_${selectedReport.id}`, generatedPdfBase64);
+          if (savedId) localStorage.setItem(`report_pdf_${savedId}`, generatedPdfBase64 || "");
+        } catch (storageError) {
+          console.warn("Could not cache saved report locally:", storageError);
+        }
       }
 
       // 6. Update lab_result individual parameter rows to Approved status in database
@@ -1810,7 +1771,7 @@ export default function ReportGeneration() {
         ? "Report Approved & PDF Saved"
         : "Report Not Saved for Delivery",
       description: reportSavedToBackend
-        ? `Report ${selectedReport.reportId} was saved with its generated PDF and authenticated approver.`
+        ? `Report ${actualSavedReportId} was saved with its generated PDF and authenticated approver.`
         : reportPersistenceMessage ||
             "The report is not available in the archive until it is saved with its generated PDF.",
       variant: reportSavedToBackend ? "default" : "destructive",
@@ -2476,10 +2437,10 @@ export default function ReportGeneration() {
                 {/* Status Text */}
                 <div>
                   <h2 className="text-[28px] font-bold text-slate-900 tracking-tight leading-none mb-2">
-                    Report Delivered Successfully!
+                    Report Approval and Storage Status
                   </h2>
                   <p className="text-slate-500 text-base font-normal">
-                    The report has been sent and is now accessible.
+                    Approval, PDF persistence, portal delivery, and patient email delivery are tracked separately.
                   </p>
                 </div>
               </div>
@@ -2491,7 +2452,7 @@ export default function ReportGeneration() {
                 data-purpose="recipients-card"
               >
                 <h3 className="text-xl font-bold text-slate-900 mb-6">
-                  Delivered To
+                  Portal Delivery Status
                 </h3>
                 {/* Recipient List */}
                 <div className="divide-y divide-slate-100">
@@ -2523,8 +2484,8 @@ export default function ReportGeneration() {
                     </div>
                     {/* Action & Status */}
                     <div className="flex items-center gap-8">
-                      <span className="text-sm font-semibold text-[#16a34a]">
-                        Delivered
+                      <span className="text-sm font-semibold text-slate-600">
+                        {selectedReport.portalDeliveredOn ? `Delivered ${selectedReport.portalDeliveredOn}` : "Not delivered"}
                       </span>
                       <button
                         onClick={() => handleViewPortalReport("Patient Portal")}
@@ -2567,8 +2528,8 @@ export default function ReportGeneration() {
                     </div>
                     {/* Action & Status */}
                     <div className="flex items-center gap-8">
-                      <span className="text-sm font-semibold text-[#16a34a]">
-                        Delivered
+                      <span className="text-sm font-semibold text-slate-600">
+                        {selectedReport.portalDeliveredOn ? `Delivered ${selectedReport.portalDeliveredOn}` : "Not delivered"}
                       </span>
                       <button
                         onClick={() => handleViewPortalReport("Doctor Portal")}
@@ -2597,12 +2558,12 @@ export default function ReportGeneration() {
                       <h4 className="text-base font-bold text-slate-900">
                         Accredited Clinical PDF Report
                       </h4>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                        Stored in DB
-                      </span>
+                      {selectedReport.persisted && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">Stored in DB</span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Digitally authenticated NABL/ISO laboratory report stored in database ({selectedReport.reportId})
+                      {selectedReport.persisted ? `Saved report ${selectedReport.reportId}` : `Not saved to the report database (${selectedReport.reportId})`}
                     </p>
                   </div>
                 </div>
@@ -2649,19 +2610,19 @@ export default function ReportGeneration() {
                   {/* Sent On */}
                   <div className="flex items-center justify-between">
                     <span className="text-base font-medium text-slate-700">
-                      Sent On
+                      Patient Email Sent On
                     </span>
                     <span className="text-base font-bold text-slate-900">
-                      {selectedReport.sentOn || selectedReport.generatedDate || "-"}
+                      {selectedReport.sentOn || "-"}
                     </span>
                   </div>
                   {/* Delivered On */}
                   <div className="flex items-center justify-between">
                     <span className="text-base font-medium text-slate-700">
-                      Delivered On
+                      Portal Delivered On
                     </span>
                     <span className="text-base font-bold text-slate-900">
-                      {selectedReport.deliveredOn || selectedReport.generatedDate || "-"}
+                      {selectedReport.portalDeliveredOn || "-"}
                     </span>
                   </div>
                   {/* Report ID */}

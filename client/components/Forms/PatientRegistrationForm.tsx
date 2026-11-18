@@ -1079,6 +1079,28 @@ export default function PatientRegistrationForm({
     ];
     if (!validateRequiredFields(required, formData, toast)) return;
 
+    // Email is the delivery address for the approved lab report, so it is
+    // mandatory for new patients. Legacy records stay editable without one.
+    if (!editMode) {
+      const email = formData.patient_email.trim();
+      if (!email) {
+        toast({
+          title: "Missing required field",
+          description: "Email is required so the patient can receive their lab report.",
+          variant: "destructive",
+        });
+        return;
+      }
+      if (!EMAIL_REGEX.test(email)) {
+        toast({
+          title: "Invalid email address",
+          description: "Please enter a valid patient email address.",
+          variant: "destructive",
+        });
+        return;
+      }
+    }
+
     // Referral details validation when Patient type is "Referral".
     if (formData.patient_type === "Referral") {
       const isOther =
@@ -1215,7 +1237,7 @@ export default function PatientRegistrationForm({
           blood_group: formData.patient_blood_group || undefined,
           mobile: formData.patient_primary_mobile,
           alternate_mobile: formData.patient_alternate_mobile || undefined,
-          email: formData.patient_email || undefined,
+          email: formData.patient_email.trim() || undefined,
           marital_status: formData.patient_marital_status || undefined,
           nationality: formData.patient_nationality || undefined,
           patient_type: formData.patient_type || undefined,
@@ -1328,7 +1350,7 @@ export default function PatientRegistrationForm({
         blood_group: formData.patient_blood_group || undefined,
         mobile: formData.patient_primary_mobile,
         alternate_mobile: formData.patient_alternate_mobile || undefined,
-        email: formData.patient_email || undefined,
+        email: formData.patient_email.trim() || undefined,
         marital_status: formData.patient_marital_status || undefined,
         nationality: formData.patient_nationality || undefined,
         patient_type: formData.patient_type || undefined,
@@ -2327,7 +2349,7 @@ export default function PatientRegistrationForm({
               </div>
               <div>
                 <label className={labelCls}>
-                  Email <Opt />
+                  Email {editMode ? <Opt /> : <Req />}
                 </label>
                 <input
                   type="email"
@@ -2336,6 +2358,7 @@ export default function PatientRegistrationForm({
                   value={formData.patient_email}
                   onChange={(e) => handleInputChange(e, "patient_email")}
                   disabled={submitting}
+                  maxLength={254}
                 />
               </div>
 
