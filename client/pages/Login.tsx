@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import { login } from "../api/auth.api";
 import { toast } from "@/hooks/use-toast";
 import ElasticPulse from "@/components/ui/Elasticpulse";
@@ -328,12 +328,12 @@ export default function Login() {
                 </span>
               </label>
 
-              <button
-                type="button"
+              <Link
+                to="/set-password"
                 className="text-xs font-bold leading-4 text-clinical-blue hover:underline"
               >
                 Forgot Password?
-              </button>
+              </Link>
             </div>
 
             {/* Login Button */}
@@ -371,6 +371,16 @@ export default function Login() {
                   </>
                 )}
               </button>
+            </div>
+
+            <div className="mt-4 pt-4 border-t border-slate-100 flex flex-col items-center gap-1.5 text-xs text-center">
+              <span className="text-slate-500">First time patient login?</span>
+              <Link
+                to="/set-password"
+                className="font-bold text-clinical-blue hover:underline"
+              >
+                Set your password &amp; activate account
+              </Link>
             </div>
           </form>
         </div>

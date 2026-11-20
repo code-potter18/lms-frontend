@@ -12,6 +12,7 @@ export interface LabReportPdfParameter {
   refRange?: string;
   status: "Normal" | "Abnormal" | "Critical" | string;
   approved?: boolean;
+  testName?: string;
 }
 
 export interface LabReportPdfOptions {
@@ -880,7 +881,7 @@ export function generateLabReportPdf(options: LabReportPdfOptions): {
   doc.text("TEST NAME:", rightLabelX, 112);
   doc.setFont("helvetica", "bold");
   doc.setTextColor(17, 24, 39);
-  doc.text(options.testPanel || "Diagnostic Profile", rightValX, 112);
+  doc.text(options.testPanel || "Diagnostic Profile", rightValX, 112, { maxWidth: pageWidth - rightValX - 30 });
 
   // COLLECTED ON
   doc.setFont("helvetica", "bold");
@@ -922,55 +923,138 @@ export function generateLabReportPdf(options: LabReportPdfOptions): {
       ? options.parameters
       : getFallbackParametersForPanel(options.testPanel, options.patientAgeGender);
 
-  const tableData = parametersToUse.map((p) => {
-    const paramName = (p.parameter || "").trim() || "Parameter";
-    const resultVal = p.result !== undefined && p.result !== null ? String(p.result) : "—";
+  const distinctTestNames = Array.from(
+    new Set(parametersToUse.map((p) => p.testName).filter(Boolean)),
+  );
+  const isMultiTest = distinctTestNames.length > 1;
 
-    // 1. Resolve Unit with fallbacks
-    let rawUnit = (
-      p.unit ||
-      (p as any).units ||
-      (p as any).unit_of_measure ||
-      (p as any).uom ||
-      ""
-    ).trim();
+  const tableData: any[] = [];
+  const rowIndexToParamMap = new Map<number, LabReportPdfParameter>();
 
-    if (!rawUnit || rawUnit === "—" || rawUnit === "-") {
-      rawUnit = resolveStandardParameterUnit(paramName, options.testPanel);
-    }
+  if (isMultiTest) {
+    distinctTestNames.forEach((testName) => {
+      const testParams = parametersToUse.filter((p) => p.testName === testName);
+      if (testParams.length === 0) return;
 
-    // 2. Resolve Reference Range with fallbacks and gender formatting
-    let rawRange = (
-      p.referenceRange ||
-      (p as any).reference_range ||
-      (p as any).ref_range ||
-      (p as any).refRange ||
-      (p as any).expectedRange ||
-      ""
-    ).trim();
+      tableData.push([
+        {
+          content: `TEST: ${String(testName).toUpperCase()}`,
+          colSpan: 4,
+          styles: {
+            fillColor: [241, 245, 249],
+            textColor: [15, 23, 42],
+            fontStyle: "bold",
+            fontSize: 9,
+            halign: "left",
+            cellPadding: { top: 5, bottom: 5, left: 6, right: 6 },
+          },
+        },
+      ]);
 
-    if (
-      !rawRange ||
-      rawRange === "—" ||
-      rawRange === "-" ||
-      rawRange.toLowerCase() === "normal"
-    ) {
-      rawRange = resolveStandardParameterRefRange(
-        paramName,
-        options.patientAgeGender,
-        options.testPanel
-      );
-    } else {
-      rawRange = formatGenderReferenceRange(rawRange, options.patientAgeGender, rawUnit);
-    }
+      testParams.forEach((p) => {
+        const paramName = (p.parameter || "").trim() || "Parameter";
+        const resultVal = p.result !== undefined && p.result !== null ? String(p.result) : "—";
 
-    return [
-      paramName,
-      resultVal,
-      rawUnit || "—",
-      rawRange || "—",
-    ];
-  });
+        let rawUnit = (
+          p.unit ||
+          (p as any).units ||
+          (p as any).unit_of_measure ||
+          (p as any).uom ||
+          ""
+        ).trim();
+
+        if (!rawUnit || rawUnit === "—" || rawUnit === "-") {
+          rawUnit = resolveStandardParameterUnit(paramName, String(testName || options.testPanel));
+        }
+
+        let rawRange = (
+          p.referenceRange ||
+          (p as any).reference_range ||
+          (p as any).ref_range ||
+          (p as any).refRange ||
+          (p as any).expectedRange ||
+          ""
+        ).trim();
+
+        if (
+          !rawRange ||
+          rawRange === "—" ||
+          rawRange === "-" ||
+          rawRange.toLowerCase() === "normal"
+        ) {
+          rawRange = resolveStandardParameterRefRange(
+            paramName,
+            options.patientAgeGender,
+            String(testName || options.testPanel)
+          );
+        } else {
+          rawRange = formatGenderReferenceRange(rawRange, options.patientAgeGender, rawUnit);
+        }
+
+        const paramRowIndex = tableData.length;
+        rowIndexToParamMap.set(paramRowIndex, p);
+        tableData.push([paramName, resultVal, rawUnit || "—", rawRange || "—"]);
+      });
+    });
+
+    const otherParams = parametersToUse.filter((p) => !p.testName);
+    otherParams.forEach((p) => {
+      const paramName = (p.parameter || "").trim() || "Parameter";
+      const resultVal = p.result !== undefined && p.result !== null ? String(p.result) : "—";
+      let rawUnit = (p.unit || (p as any).units || "").trim();
+      if (!rawUnit || rawUnit === "—") rawUnit = resolveStandardParameterUnit(paramName, options.testPanel);
+      let rawRange = (p.referenceRange || (p as any).reference_range || "").trim();
+      if (!rawRange || rawRange === "—") rawRange = resolveStandardParameterRefRange(paramName, options.patientAgeGender, options.testPanel);
+      const paramRowIndex = tableData.length;
+      rowIndexToParamMap.set(paramRowIndex, p);
+      tableData.push([paramName, resultVal, rawUnit || "—", rawRange || "—"]);
+    });
+  } else {
+    parametersToUse.forEach((p) => {
+      const paramName = (p.parameter || "").trim() || "Parameter";
+      const resultVal = p.result !== undefined && p.result !== null ? String(p.result) : "—";
+
+      let rawUnit = (
+        p.unit ||
+        (p as any).units ||
+        (p as any).unit_of_measure ||
+        (p as any).uom ||
+        ""
+      ).trim();
+
+      if (!rawUnit || rawUnit === "—" || rawUnit === "-") {
+        rawUnit = resolveStandardParameterUnit(paramName, options.testPanel);
+      }
+
+      let rawRange = (
+        p.referenceRange ||
+        (p as any).reference_range ||
+        (p as any).ref_range ||
+        (p as any).refRange ||
+        (p as any).expectedRange ||
+        ""
+      ).trim();
+
+      if (
+        !rawRange ||
+        rawRange === "—" ||
+        rawRange === "-" ||
+        rawRange.toLowerCase() === "normal"
+      ) {
+        rawRange = resolveStandardParameterRefRange(
+          paramName,
+          options.patientAgeGender,
+          options.testPanel
+        );
+      } else {
+        rawRange = formatGenderReferenceRange(rawRange, options.patientAgeGender, rawUnit);
+      }
+
+      const paramRowIndex = tableData.length;
+      rowIndexToParamMap.set(paramRowIndex, p);
+      tableData.push([paramName, resultVal, rawUnit || "—", rawRange || "—"]);
+    });
+  }
 
   autoTable(doc, {
     startY: 168,
@@ -1007,7 +1091,8 @@ export function generateLabReportPdf(options: LabReportPdfOptions): {
         data.cell.styles.halign = "left";
       }
       if (data.section === "body" && data.column.index === 1) {
-        const param = options.parameters[data.row.index];
+        const param = rowIndexToParamMap.get(data.row.index);
+        if (!param) return;
         const statusStr = String(
           param?.status ||
           (param as any)?.abnormal_flag ||
@@ -1174,6 +1259,24 @@ export function downloadLabReportPdf(options: LabReportPdfOptions): void {
 }
 
 /**
+ * Safely converts a base64 string or data URI into an application/pdf Blob.
+ */
+export function pdfBase64ToBlob(base64OrDataUri: string): Blob {
+  let clean = base64OrDataUri;
+  if (clean.includes("base64,")) {
+    clean = clean.split("base64,")[1];
+  }
+  clean = clean.trim();
+  const byteCharacters = atob(clean);
+  const byteNumbers = new Array(byteCharacters.length);
+  for (let i = 0; i < byteCharacters.length; i++) {
+    byteNumbers[i] = byteCharacters.charCodeAt(i);
+  }
+  const byteArray = new Uint8Array(byteNumbers);
+  return new Blob([byteArray.buffer], { type: "application/pdf" });
+}
+
+/**
  * Opens a PDF preview using a blob URL in a new window/tab.
  */
 export function openLabReportPdfPreview(
@@ -1182,16 +1285,9 @@ export function openLabReportPdfPreview(
 ): void {
   let blob: Blob;
   if (typeof pdfBase64OrOptions === "string") {
-    if (pdfBase64OrOptions.startsWith("data:application/pdf;base64,")) {
-      const base64Data = pdfBase64OrOptions.replace("data:application/pdf;base64,", "");
-      const byteCharacters = atob(base64Data);
-      const byteNumbers = new Array(byteCharacters.length);
-      for (let i = 0; i < byteCharacters.length; i++) {
-        byteNumbers[i] = byteCharacters.charCodeAt(i);
-      }
-      const byteArray = new Uint8Array(byteNumbers);
-      blob = new Blob([byteArray], { type: "application/pdf" });
-    } else {
+    try {
+      blob = pdfBase64ToBlob(pdfBase64OrOptions);
+    } catch {
       window.open(pdfBase64OrOptions, "_blank");
       return;
     }

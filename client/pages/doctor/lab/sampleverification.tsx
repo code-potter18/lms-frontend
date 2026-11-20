@@ -673,6 +673,8 @@ export default function SampleVerification() {
       );
       const entry = {
         id,
+        labOrderId: (target as any)?.labOrderId || (target as any)?.rawOrderItem?.lab_order_id || (target as any)?.orderId || "",
+        labOrderItemId: (target as any)?.labOrderItemId || (target as any)?.rawOrderItem?.lab_order_item_id || id,
         sampleId: target?.sampleId || id,
         barcode: target?.barcode || "",
         patientId: target?.patientId || "",

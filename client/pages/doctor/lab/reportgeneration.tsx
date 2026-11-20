@@ -9,6 +9,7 @@ import {
   Download,
   Eye,
   Printer,
+  FlaskConical,
 } from "lucide-react";
 import {
   generateLabReportPdf,
@@ -40,12 +41,20 @@ export interface QualityCheckParameter {
   referenceRange: string;
   status: "Normal" | "Abnormal" | "Critical";
   approved: boolean;
+  testName?: string;
+  observedValue?: string;
 }
 
 export interface ReportItem {
   id: string;
   reportId: string;
   requestId: string;
+  labOrderId?: string;
+  labOrderItemId?: string;
+  labOrderItemIds?: string[];
+  testNames?: string[];
+  pendingTests?: string[];
+  isCombined?: boolean;
   barcode?: string;
   sampleId: string;
   patientId: string;
@@ -79,6 +88,7 @@ export interface ReportItem {
   portalDeliveredOn?: string;
   targetDate?: string;
   targetDateIso?: string;
+  isWalkIn?: boolean;
 }
 
 const normalizeToIsoDate = (value?: string | null): string | null => {
@@ -611,6 +621,27 @@ export default function ReportGeneration() {
       ? "Lab Technician"
       : currentUser?.role_type || "Lab Technician";
 
+  const normalizedUserRole = (currentUser?.role_type || "").toUpperCase();
+  const isLabTech = normalizedUserRole === "LAB_TECHNICIAN";
+  const isDoctorOrAdmin = !isLabTech && (!currentUser || [
+    "DOCTOR",
+    "HEAD_ADMIN",
+    "SUPER_ADMIN",
+    "BRANCH_ADMIN",
+    "ADMIN",
+  ].includes(normalizedUserRole));
+
+  const canApproveReport = useCallback(
+    (report?: ReportItem | null): boolean => {
+      if (!report) return false;
+      if (report.pendingTests && report.pendingTests.length > 0) return false;
+      if (isDoctorOrAdmin) return true;
+      if (isLabTech && report.isWalkIn) return true;
+      return false;
+    },
+    [isDoctorOrAdmin, isLabTech],
+  );
+
   const handleLogout = () => {
     remove();
     navigate("/", { replace: true });
@@ -626,6 +657,9 @@ export default function ReportGeneration() {
 
   const [isLoading, setIsLoading] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+
+  const dbItemsRef = useRef<LabOrderItemRecord[]>([]);
+  const dbOrdersRef = useRef<LabOrderRecord[]>([]);
 
   // Real backend and completed testing samples data fetch
   const fetchRealData = useCallback(async () => {
@@ -645,6 +679,9 @@ export default function ReportGeneration() {
       const patients: PatientRecord[] = patientsRes?.data?.data?.patients || [];
       const dbReports: LabReportRecord[] = reportsRes?.data?.data || [];
 
+      dbItemsRef.current = items;
+      dbOrdersRef.current = orders;
+
       const patientMap = new Map<string, PatientRecord>();
       patients.forEach((p) => {
         if (p.patient_id) patientMap.set(p.patient_id, p);
@@ -655,10 +692,27 @@ export default function ReportGeneration() {
         if (o.lab_order_id) orderMap.set(o.lab_order_id, o);
       });
 
+      const itemMap = new Map<string, LabOrderItemRecord>();
+      const itemByBarcodeMap = new Map<string, LabOrderItemRecord>();
+      const itemBySampleIdMap = new Map<string, LabOrderItemRecord>();
+      items.forEach((item) => {
+        if (item.lab_order_item_id) itemMap.set(item.lab_order_item_id, item);
+        if (item.barcode) itemByBarcodeMap.set(item.barcode, item);
+        if (item.sample_collection && Array.isArray(item.sample_collection)) {
+          item.sample_collection.forEach((sc) => {
+            if (sc.barcode) itemByBarcodeMap.set(sc.barcode, item);
+            if (sc.sample_collection_id) itemBySampleIdMap.set(sc.sample_collection_id, item);
+          });
+        }
+        const match = item.remarks?.match(/Barcode:\s*([A-Za-z0-9_-]+)/i) || item.remarks?.match(/(BC\d+)/i);
+        if (match) itemByBarcodeMap.set(match[1], item);
+      });
+
       const existingReportIds = new Set<string>();
       const existingSampleIds = new Set<string>();
       const existingBarcodes = new Set<string>();
       const existingReportOrderIds = new Set(dbReports.map((r) => r.lab_order_id));
+      const existingReportItemIds = new Set<string>();
       const mappedList: ReportItem[] = [];
 
       // 1. Map existing lab_report records from database
@@ -667,6 +721,10 @@ export default function ReportGeneration() {
         if (rep.report_number) existingReportIds.add(rep.report_number);
 
         const order = orderMap.get(rep.lab_order_id) || rep.lab_order;
+        const isWalkIn =
+          !(order as any)?.appointment_id &&
+          (/walk-?in/i.test((order as any)?.clinical_notes || "") ||
+            (order as any)?.clinical_notes === "Walk-in laboratory registration");
         const bioData = (order?.patient_history as any)?.patient_bio_data || (rep.lab_order?.patient_history as any)?.patient_bio_data;
         const patientId = bioData?.patient_id || order?.patient_history?.patient_id || order?.patient_history_id || "PAT-001";
         const patient = patientMap.get(patientId);
@@ -683,8 +741,10 @@ export default function ReportGeneration() {
           : "Dr. Sarah Johnson";
         const doctorEmail = (order?.employees as any)?.email || "doctor@hospital.com";
 
-        const orderItem = rep.lab_order?.lab_order_item?.[0];
-        const testPanel = orderItem?.lab_test_master?.test_name || "Diagnostic Panel";
+        const allOrderItems = order?.lab_order_item || rep.lab_order?.lab_order_item || [];
+        const orderItem = allOrderItems[0] || rep.lab_order?.lab_order_item?.[0] || order?.lab_order_item?.[0];
+        const testNames = allOrderItems.map((it: any) => it.lab_test_master?.test_name).filter(Boolean);
+        const testPanel = testNames.length > 0 ? testNames.join(", ") : (orderItem?.lab_test_master?.test_name || "Diagnostic Panel");
         const sampleType = orderItem?.lab_test_master?.sample_type || orderItem?.specimen_type || "Whole Blood (EDTA)";
 
         let parsedMeta: any = null;
@@ -708,18 +768,31 @@ export default function ReportGeneration() {
         else if (rawStatus === "DRAFT") status = "DRAFT";
         else status = "GENERATED";
 
+        const allBarcodes = allOrderItems.map((it: any) => it.sample_collection?.[0]?.barcode || it.barcode || (it.remarks?.match(/Barcode:\s*([A-Za-z0-9_-]+)/i)?.[1])).filter(Boolean);
         const sampleBarcode =
-          orderItem?.sample_collection?.[0]?.barcode ||
-          orderItem?.barcode ||
-          (orderItem?.remarks?.match(/Barcode:\s*([A-Za-z0-9_-]+)/i)?.[1]) ||
-          getDisplayBarcode({
-            id: rep.lab_report_id,
-            sampleId: orderItem?.sample_collection?.[0]?.sample_collection_id,
-            requestId: rep.lab_order_id,
-          });
+          allBarcodes.length > 0
+            ? allBarcodes.join(", ")
+            : orderItem?.sample_collection?.[0]?.barcode ||
+              orderItem?.barcode ||
+              (orderItem?.remarks?.match(/Barcode:\s*([A-Za-z0-9_-]+)/i)?.[1]) ||
+              getDisplayBarcode({
+                id: rep.lab_report_id,
+                sampleId: orderItem?.sample_collection?.[0]?.sample_collection_id,
+                requestId: rep.lab_order_id,
+              });
 
         existingSampleIds.add(sampleBarcode);
-        if (orderItem?.lab_order_item_id) existingReportIds.add(orderItem.lab_order_item_id);
+        allBarcodes.forEach((b: string) => {
+          existingBarcodes.add(b);
+          existingSampleIds.add(b);
+        });
+        if (rep.lab_order_id) existingReportOrderIds.add(rep.lab_order_id);
+        allOrderItems.forEach((it: any) => {
+          if (it.lab_order_item_id) {
+            existingReportIds.add(it.lab_order_item_id);
+            existingReportItemIds.add(it.lab_order_item_id);
+          }
+        });
 
         const rawTargetDate = (orderItem as any)?.target_date || (order as any)?.target_date;
         const targetDateFormatted = rawTargetDate ? formatTargetDate(rawTargetDate) : undefined;
@@ -729,6 +802,11 @@ export default function ReportGeneration() {
           id: rep.lab_report_id,
           reportId: rep.report_number || `RPT-${rep.lab_report_id.slice(-6)}`,
           requestId: rep.lab_order_id,
+          labOrderId: rep.lab_order_id,
+          labOrderItemId: orderItem?.lab_order_item_id,
+          labOrderItemIds: allOrderItems.map((it: any) => it.lab_order_item_id),
+          testNames,
+          isCombined: allOrderItems.length > 1,
           barcode: sampleBarcode,
           sampleId: sampleBarcode,
           patientId,
@@ -753,7 +831,7 @@ export default function ReportGeneration() {
                   p.unit ||
                   p.units ||
                   p.unit_of_measure ||
-                  resolveStandardParameterUnit(paramName, testPanel) ||
+                  resolveStandardParameterUnit(paramName, p.testName || testPanel) ||
                   ""
                 ).trim();
 
@@ -766,7 +844,7 @@ export default function ReportGeneration() {
                 ).trim();
 
                 if (!resolvedRange || resolvedRange === "—" || resolvedRange === "-" || resolvedRange.toLowerCase() === "normal") {
-                  resolvedRange = resolveStandardParameterRefRange(paramName, patientAgeGender, testPanel);
+                  resolvedRange = resolveStandardParameterRefRange(paramName, patientAgeGender, p.testName || testPanel);
                 } else {
                   resolvedRange = formatGenderReferenceRange(resolvedRange, patientAgeGender, resolvedUnit);
                 }
@@ -777,75 +855,76 @@ export default function ReportGeneration() {
                   result: p.result !== undefined && p.result !== null ? String(p.result) : "—",
                   unit: resolvedUnit,
                   referenceRange: resolvedRange || "Normal",
+                  testName: p.testName || (allOrderItems.length === 1 ? testNames[0] : undefined),
                 };
               });
             }
-            if ((orderItem as any)?.lab_result && Array.isArray((orderItem as any).lab_result) && (orderItem as any).lab_result.length > 0) {
-              return (orderItem as any).lab_result.map((r: any) => {
-                let qcStatus: "Normal" | "Abnormal" | "Critical" = "Normal";
-                const flag = (r.abnormal_flag || "").toUpperCase();
-                if (flag === "CRITICAL") qcStatus = "Critical";
-                else if (flag === "HIGH" || flag === "LOW" || flag === "ABNORMAL") qcStatus = "Abnormal";
 
-                const matchedMasterParam = (orderItem as any)?.lab_test_master?.lab_test_parameter?.find(
-                  (p: any) =>
-                    (r.lab_test_parameter_id && p.lab_test_parameter_id === r.lab_test_parameter_id) ||
-                    (p.parameter_name && p.parameter_name.toLowerCase().trim() === r.parameter_name.toLowerCase().trim())
-                );
+            const collectedFromDb: QualityCheckParameter[] = [];
+            allOrderItems.forEach((oi: any) => {
+              const oiTestName = oi.lab_test_master?.test_name || "Diagnostic Test";
+              if (oi.lab_result && Array.isArray(oi.lab_result) && oi.lab_result.length > 0) {
+                oi.lab_result.forEach((r: any) => {
+                  let qcStatus: "Normal" | "Abnormal" | "Critical" = "Normal";
+                  const flag = (r.abnormal_flag || "").toUpperCase();
+                  if (flag === "CRITICAL") qcStatus = "Critical";
+                  else if (flag === "HIGH" || flag === "LOW" || flag === "ABNORMAL") qcStatus = "Abnormal";
 
-                const resolvedUnit = (
-                  r.lab_test_parameter?.unit ||
-                  matchedMasterParam?.unit ||
-                  (orderItem as any)?.lab_test_master?.unit ||
-                  resolveStandardParameterUnit(r.parameter_name, testPanel) ||
-                  ""
-                ).trim();
+                  const matchedMasterParam = oi.lab_test_master?.lab_test_parameter?.find(
+                    (paramDef: any) =>
+                      (r.lab_test_parameter_id && paramDef.lab_test_parameter_id === r.lab_test_parameter_id) ||
+                      (paramDef.parameter_name && paramDef.parameter_name.toLowerCase().trim() === r.parameter_name.toLowerCase().trim())
+                  );
 
-                let rawRefRange =
-                  r.lab_test_parameter?.ref_range_text ||
-                  (r.lab_test_parameter?.ref_range_low != null && r.lab_test_parameter?.ref_range_high != null
-                    ? `${r.lab_test_parameter.ref_range_low} - ${r.lab_test_parameter.ref_range_high}`
-                    : null) ||
-                  matchedMasterParam?.ref_range_text ||
-                  (matchedMasterParam?.ref_range_low != null && matchedMasterParam?.ref_range_high != null
-                    ? `${matchedMasterParam.ref_range_low} - ${matchedMasterParam.ref_range_high}`
-                    : null) ||
-                  orderItem.lab_test_master?.reference_range ||
-                  "";
+                  const resolvedUnit = (
+                    r.lab_test_parameter?.unit ||
+                    matchedMasterParam?.unit ||
+                    oi.lab_test_master?.unit ||
+                    resolveStandardParameterUnit(r.parameter_name, oiTestName) ||
+                    ""
+                  ).trim();
 
-                if (!rawRefRange || rawRefRange === "—" || rawRefRange === "-" || rawRefRange.toLowerCase() === "normal") {
-                  rawRefRange = resolveStandardParameterRefRange(r.parameter_name, gender, testPanel);
-                } else {
-                  rawRefRange = formatGenderReferenceRange(rawRefRange, gender, resolvedUnit);
-                }
+                  let rawRefRange =
+                    r.lab_test_parameter?.ref_range_text ||
+                    (r.lab_test_parameter?.ref_range_low != null && r.lab_test_parameter?.ref_range_high != null
+                      ? `${r.lab_test_parameter.ref_range_low} - ${r.lab_test_parameter.ref_range_high}`
+                      : null) ||
+                    matchedMasterParam?.ref_range_text ||
+                    (matchedMasterParam?.ref_range_low != null && matchedMasterParam?.ref_range_high != null
+                      ? `${matchedMasterParam.ref_range_low} - ${matchedMasterParam.ref_range_high}`
+                      : null) ||
+                    oi.lab_test_master?.reference_range ||
+                    "";
 
-                // Check if critical
-                if (qcStatus === "Normal" && r.result_value) {
-                  const evalFlag = evaluateAbnormalFlag(r.result_value, {
-                    referenceRange: rawRefRange !== "—" ? rawRefRange : undefined,
+                  if (!rawRefRange || rawRefRange === "—" || rawRefRange === "-" || rawRefRange.toLowerCase() === "normal") {
+                    rawRefRange = resolveStandardParameterRefRange(r.parameter_name, gender, oiTestName);
+                  } else {
+                    rawRefRange = formatGenderReferenceRange(rawRefRange, gender, resolvedUnit);
+                  }
+
+                  if (qcStatus === "Normal" && r.result_value) {
+                    const evalFlag = evaluateAbnormalFlag(r.result_value, {
+                      referenceRange: rawRefRange !== "—" ? rawRefRange : undefined,
+                      unit: resolvedUnit,
+                    });
+                    if (evalFlag === "CRITICAL") qcStatus = "Critical";
+                    else if (evalFlag === "HIGH" || evalFlag === "LOW") qcStatus = "Abnormal";
+                  }
+
+                  collectedFromDb.push({
+                    id: r.lab_result_id || `res_${Math.random()}`,
+                    parameter: r.parameter_name,
+                    result: r.result_value || "—",
+                    approved: true,
                     unit: resolvedUnit,
+                    referenceRange: rawRefRange || "Normal",
+                    status: qcStatus,
+                    testName: oiTestName,
                   });
-                  if (evalFlag === "CRITICAL") qcStatus = "Critical";
-                  else if (evalFlag === "HIGH" || evalFlag === "LOW") qcStatus = "Abnormal";
-                }
-
-                const isApprovedParam =
-                  r.result_status === "Approved" ||
-                  parsedMeta?.overallDecision === "Approved" ||
-                  (Array.isArray(parsedMeta?.parameters) && parsedMeta.parameters.find((p: any) => p.parameter === r.parameter_name)?.approved === true);
-
-                return {
-                  id: r.lab_result_id || `res_${Math.random()}`,
-                  parameter: r.parameter_name,
-                  result: r.result_value || "—",
-                  approved: Boolean(isApprovedParam),
-                  observedValue: r.result_value || "—",
-                  unit: resolvedUnit,
-                  referenceRange: rawRefRange || "Normal",
-                  status: qcStatus,
-                };
-              });
-            }
+                });
+              }
+            });
+            if (collectedFromDb.length > 0) return collectedFromDb;
             return getDefaultQCParametersForPanel(testPanel);
           })(),
           overallDecision: parsedMeta?.overallDecision || "Approved",
@@ -867,29 +946,49 @@ export default function ReportGeneration() {
           portalDeliveredOn: rep.delivered_datetime ? formatReportDate(rep.delivered_datetime) : undefined,
           targetDate: targetDateFormatted,
           targetDateIso,
+          isWalkIn,
         });
       });
 
-      // 2. Map verified or completed lab items from backend
-      items.forEach((item, idx) => {
-        const rawItemStatus = (item.item_status || "").toUpperCase();
-        const storedItemStatus = typeof window !== "undefined"
-          ? localStorage.getItem(`testing_sample_status_${item.lab_order_item_id}`)
-          : null;
-        const isTestingCompleted = rawItemStatus === "COMPLETED" || storedItemStatus === "COMPLETED";
-
-        // ONLY include items where testing has completed or report is already generated
-        if (!isTestingCompleted && rawItemStatus !== "REPORT GENERATED") {
-          return;
+      // 2. Map verified or completed lab items from backend grouped by lab_order_id
+      const orderItemsGrouped = new Map<string, LabOrderItemRecord[]>();
+      items.forEach((item) => {
+        const orderId = item.lab_order_id || `order_item_${item.lab_order_item_id}`;
+        if (!orderItemsGrouped.has(orderId)) {
+          orderItemsGrouped.set(orderId, []);
         }
+        orderItemsGrouped.get(orderId)!.push(item);
+      });
 
-        // If this order already has a report and this item is NOT newly completed, skip
-        if (existingReportOrderIds.has(item.lab_order_id) && !isTestingCompleted) return;
-        if (existingReportIds.has(item.lab_order_item_id)) return;
+      orderItemsGrouped.forEach((orderItems, orderId) => {
+        // If this order already has a report, skip to prevent duplicates
+        if (existingReportOrderIds.has(orderId)) return;
+        if (orderItems.some((it) => existingReportIds.has(it.lab_order_item_id) || existingReportItemIds.has(it.lab_order_item_id))) return;
 
-        const parentOrder = orderMap.get(item.lab_order_id) || item.lab_order;
-        const orderBioData = (parentOrder?.patient_history as any)?.patient_bio_data || (item.lab_order?.patient_history as any)?.patient_bio_data;
-        const patientId = orderBioData?.patient_id || parentOrder?.patient_history?.patient_id || parentOrder?.patient_history_id || `PAT00${idx + 1}`;
+        // Determine which items in this order are completed vs pending
+        const isItemCompleted = (item: LabOrderItemRecord) => {
+          const rawItemStatus = (item.item_status || "").toUpperCase();
+          const storedItemStatus = typeof window !== "undefined"
+            ? localStorage.getItem(`testing_sample_status_${item.lab_order_item_id}`) ||
+              localStorage.getItem(`testing_sample_status_item-${item.lab_order_item_id}`)
+            : null;
+          return rawItemStatus === "COMPLETED" || rawItemStatus === "REPORT GENERATED" || storedItemStatus === "COMPLETED";
+        };
+
+        const completedItems = orderItems.filter(isItemCompleted);
+        const pendingItems = orderItems.filter((it) => !isItemCompleted(it));
+
+        // If NO items in this order have completed testing, skip
+        if (completedItems.length === 0) return;
+
+        const primaryItem = completedItems[0] || orderItems[0];
+        const parentOrder = orderMap.get(orderId) || primaryItem.lab_order;
+        const isWalkIn =
+          !parentOrder?.appointment_id &&
+          (/walk-?in/i.test(parentOrder?.clinical_notes || "") ||
+            parentOrder?.clinical_notes === "Walk-in laboratory registration");
+        const orderBioData = (parentOrder?.patient_history as any)?.patient_bio_data || (primaryItem.lab_order?.patient_history as any)?.patient_bio_data;
+        const patientId = orderBioData?.patient_id || parentOrder?.patient_history?.patient_id || parentOrder?.patient_history_id || `PAT001`;
         const patient = patientMap.get(patientId);
 
         const patientName = patient
@@ -903,188 +1002,215 @@ export default function ReportGeneration() {
         const doctorName = doctor ? `Dr. ${doctor.first_name} ${doctor.last_name || ""}`.trim() : "Dr. Sarah Johnson";
         const doctorEmail = (doctor as any)?.email || "doctor@hospital.com";
 
-        const testName = item.lab_test_master?.test_name || "Diagnostic Test";
-        const sampleType = item.lab_test_master?.sample_type || item.specimen_type || "Whole Blood (EDTA)";
+        const allTestNames = orderItems.map((it) => it.lab_test_master?.test_name).filter(Boolean) as string[];
+        const testPanel = allTestNames.length > 0 ? allTestNames.join(", ") : (primaryItem.lab_test_master?.test_name || "Diagnostic Test");
+        const sampleType = primaryItem.lab_test_master?.sample_type || primaryItem.specimen_type || "Whole Blood (EDTA)";
 
-        const isVerified = true;
-
+        const allBarcodes = orderItems
+          .map((it) => it.sample_collection?.[0]?.barcode || it.barcode || (it.remarks?.match(/Barcode:\s*([A-Za-z0-9_-]+)/i)?.[1]))
+          .filter(Boolean) as string[];
         const sampleBarcode =
-          item.sample_collection?.[0]?.barcode ||
-          item.barcode ||
-          (item.remarks?.match(/Barcode:\s*([A-Za-z0-9_-]+)/i)?.[1]) ||
-          getDisplayBarcode({ id: item.lab_order_item_id, requestId: item.lab_order_id });
+          allBarcodes.length > 0
+            ? allBarcodes.join(", ")
+            : primaryItem.sample_collection?.[0]?.barcode ||
+              primaryItem.barcode ||
+              getDisplayBarcode({ id: primaryItem.lab_order_item_id, requestId: orderId });
 
-        const isApproved = typeof window !== "undefined" && (
-          localStorage.getItem(`report_approved_item-${item.lab_order_item_id}`) === "GENERATED" ||
-          localStorage.getItem(`report_approved_${item.lab_order_item_id}`) === "GENERATED"
+        const pendingTestNames = pendingItems.map((it) => it.lab_test_master?.test_name || "Diagnostic Test");
+
+        // Read approval status from localStorage
+        const isApproved = typeof window !== "undefined" && orderItems.every((it) =>
+          localStorage.getItem(`report_approved_item-${it.lab_order_item_id}`) === "GENERATED" ||
+          localStorage.getItem(`report_approved_${it.lab_order_item_id}`) === "GENERATED"
         );
 
-        // Read any previously reviewed approval status from localStorage
-        const storedReviewedParamsStr = typeof window !== "undefined"
-          ? localStorage.getItem(`report_params_${item.lab_order_item_id}`) ||
-            localStorage.getItem(`report_params_item-${item.lab_order_item_id}`)
-          : null;
+        // Collect parameters from ALL items in the order
+        const allParameters: QualityCheckParameter[] = [];
+        let hasCriticalParam = false;
 
-        const storedReviewStatus = typeof window !== "undefined"
-          ? localStorage.getItem(`report_status_${item.lab_order_item_id}`) ||
-            localStorage.getItem(`report_status_item-${item.lab_order_item_id}`)
-          : null;
+        orderItems.forEach((item) => {
+          const oiTestName = item.lab_test_master?.test_name || "Diagnostic Test";
+          const rawItemStatus = (item.item_status || "").toUpperCase();
 
-        const reviewedParamsMap = new Map<string, boolean>();
-        if (storedReviewedParamsStr) {
-          try {
-            const parsed = JSON.parse(storedReviewedParamsStr);
-            if (Array.isArray(parsed)) {
-              parsed.forEach((p: any) => {
-                if (p.parameter && p.approved != null) {
-                  reviewedParamsMap.set(p.parameter.toLowerCase().trim(), Boolean(p.approved));
-                }
-                if (p.id && p.approved != null) {
-                  reviewedParamsMap.set(p.id, Boolean(p.approved));
-                }
-              });
-            }
-          } catch {}
-        }
+          const storedReviewedParamsStr = typeof window !== "undefined"
+            ? localStorage.getItem(`report_params_${item.lab_order_item_id}`) ||
+              localStorage.getItem(`report_params_item-${item.lab_order_item_id}`)
+            : null;
 
-        // Read custom test parameters from database lab_result first, with localStorage fallback
-        const storedParamsStr = typeof window !== "undefined"
-          ? localStorage.getItem(`testing_sample_params_${item.lab_order_item_id}`) ||
-            localStorage.getItem(`testing_sample_params_item-${item.lab_order_item_id}`) ||
-            localStorage.getItem(`testing_sample_params_smp-${item.lab_order_item_id}`)
-          : null;
-        let itemParameters = getDefaultQCParametersForPanel(testName);
-        if (item.lab_result && Array.isArray(item.lab_result) && item.lab_result.length > 0) {
-          itemParameters = item.lab_result.map((r) => {
-            let qcStatus: "Normal" | "Abnormal" | "Critical" = "Normal";
-            const flag = (r.abnormal_flag || "").toUpperCase();
-            if (flag === "CRITICAL" || flag.includes("CRIT")) qcStatus = "Critical";
-            else if (flag === "HIGH" || flag === "LOW" || flag === "ABNORMAL") qcStatus = "Abnormal";
+          const reviewedParamsMap = new Map<string, boolean>();
+          if (storedReviewedParamsStr) {
+            try {
+              const parsed = JSON.parse(storedReviewedParamsStr);
+              if (Array.isArray(parsed)) {
+                parsed.forEach((p: any) => {
+                  if (p.parameter && p.approved != null) {
+                    reviewedParamsMap.set(p.parameter.toLowerCase().trim(), Boolean(p.approved));
+                  }
+                  if (p.id && p.approved != null) {
+                    reviewedParamsMap.set(p.id, Boolean(p.approved));
+                  }
+                });
+              }
+            } catch {}
+          }
 
-            // Fallback lookup from item.lab_test_master parameters if r.lab_test_parameter is null
-            const matchedMasterParam = item.lab_test_master?.lab_test_parameter?.find(
-              (p) =>
-                (r.lab_test_parameter_id && p.lab_test_parameter_id === r.lab_test_parameter_id) ||
-                (p.parameter_name && p.parameter_name.toLowerCase().trim() === r.parameter_name.toLowerCase().trim())
-            );
+          if (item.lab_result && Array.isArray(item.lab_result) && item.lab_result.length > 0) {
+            item.lab_result.forEach((r) => {
+              let qcStatus: "Normal" | "Abnormal" | "Critical" = "Normal";
+              const flag = (r.abnormal_flag || "").toUpperCase();
+              if (flag === "CRITICAL" || flag.includes("CRIT")) qcStatus = "Critical";
+              else if (flag === "HIGH" || flag === "LOW" || flag === "ABNORMAL") qcStatus = "Abnormal";
 
-            const resolvedUnit = (
-              r.lab_test_parameter?.unit ||
-              matchedMasterParam?.unit ||
-              item.lab_test_master?.unit ||
-              resolveStandardParameterUnit(r.parameter_name, testName) ||
-              ""
-            ).trim();
+              const matchedMasterParam = item.lab_test_master?.lab_test_parameter?.find(
+                (p) =>
+                  (r.lab_test_parameter_id && p.lab_test_parameter_id === r.lab_test_parameter_id) ||
+                  (p.parameter_name && p.parameter_name.toLowerCase().trim() === r.parameter_name.toLowerCase().trim())
+              );
 
-            let rawRefRange =
-              r.lab_test_parameter?.ref_range_text ||
-              (r.lab_test_parameter?.ref_range_low != null && r.lab_test_parameter?.ref_range_high != null
-                ? `${r.lab_test_parameter.ref_range_low} - ${r.lab_test_parameter.ref_range_high}`
-                : null) ||
-              matchedMasterParam?.ref_range_text ||
-              (matchedMasterParam?.ref_range_low != null && matchedMasterParam?.ref_range_high != null
-                ? `${matchedMasterParam.ref_range_low} - ${matchedMasterParam.ref_range_high}`
-                : null) ||
-              item.lab_test_master?.reference_range ||
-              "";
+              const resolvedUnit = (
+                r.lab_test_parameter?.unit ||
+                matchedMasterParam?.unit ||
+                item.lab_test_master?.unit ||
+                resolveStandardParameterUnit(r.parameter_name, oiTestName) ||
+                ""
+              ).trim();
 
-            if (!rawRefRange || rawRefRange === "—" || rawRefRange === "-" || rawRefRange.toLowerCase() === "normal") {
-              rawRefRange = resolveStandardParameterRefRange(r.parameter_name, gender, testName);
-            } else {
-              rawRefRange = formatGenderReferenceRange(rawRefRange, gender, resolvedUnit);
-            }
+              let rawRefRange =
+                r.lab_test_parameter?.ref_range_text ||
+                (r.lab_test_parameter?.ref_range_low != null && r.lab_test_parameter?.ref_range_high != null
+                  ? `${r.lab_test_parameter.ref_range_low} - ${r.lab_test_parameter.ref_range_high}`
+                  : null) ||
+                matchedMasterParam?.ref_range_text ||
+                (matchedMasterParam?.ref_range_low != null && matchedMasterParam?.ref_range_high != null
+                  ? `${matchedMasterParam.ref_range_low} - ${matchedMasterParam.ref_range_high}`
+                  : null) ||
+                item.lab_test_master?.reference_range ||
+                "";
 
-            const resolvedRefRange = rawRefRange || "Normal";
+              if (!rawRefRange || rawRefRange === "—" || rawRefRange === "-" || rawRefRange.toLowerCase() === "normal") {
+                rawRefRange = resolveStandardParameterRefRange(r.parameter_name, gender, oiTestName);
+              } else {
+                rawRefRange = formatGenderReferenceRange(rawRefRange, gender, resolvedUnit);
+              }
 
-            // Dynamic evaluation check for Critical / Abnormal values
-            if (qcStatus === "Normal" && r.result_value) {
-              const evalFlag = evaluateAbnormalFlag(r.result_value, {
-                refRangeLow: r.lab_test_parameter?.ref_range_low != null ? Number(r.lab_test_parameter.ref_range_low) : (matchedMasterParam?.ref_range_low != null ? Number(matchedMasterParam.ref_range_low) : null),
-                refRangeHigh: r.lab_test_parameter?.ref_range_high != null ? Number(r.lab_test_parameter.ref_range_high) : (matchedMasterParam?.ref_range_high != null ? Number(matchedMasterParam.ref_range_high) : null),
-                referenceRange: resolvedRefRange !== "—" ? resolvedRefRange : undefined,
-                unit: resolvedUnit,
-              });
-              if (evalFlag === "CRITICAL") qcStatus = "Critical";
-              else if (evalFlag === "HIGH" || evalFlag === "LOW") qcStatus = "Abnormal";
-            }
+              const resolvedRefRange = rawRefRange || "Normal";
 
-            // NOT approved by default. Only approved if explicitly approved in review or already certified
-            const isApprovedParam =
-              isApproved ||
-              rawItemStatus === "REPORT GENERATED" ||
-              r.result_status === "Approved" ||
-              reviewedParamsMap.get(r.parameter_name.toLowerCase().trim()) === true ||
-              (r.lab_result_id && reviewedParamsMap.get(r.lab_result_id) === true);
+              if (qcStatus === "Normal" && r.result_value) {
+                const evalFlag = evaluateAbnormalFlag(r.result_value, {
+                  refRangeLow: r.lab_test_parameter?.ref_range_low != null ? Number(r.lab_test_parameter.ref_range_low) : (matchedMasterParam?.ref_range_low != null ? Number(matchedMasterParam.ref_range_low) : null),
+                  refRangeHigh: r.lab_test_parameter?.ref_range_high != null ? Number(r.lab_test_parameter.ref_range_high) : (matchedMasterParam?.ref_range_high != null ? Number(matchedMasterParam.ref_range_high) : null),
+                  referenceRange: resolvedRefRange !== "—" ? resolvedRefRange : undefined,
+                  unit: resolvedUnit,
+                });
+                if (evalFlag === "CRITICAL") qcStatus = "Critical";
+                else if (evalFlag === "HIGH" || evalFlag === "LOW") qcStatus = "Abnormal";
+              }
 
-            return {
-              id: r.lab_result_id || `res_${Math.random()}`,
-              parameter: r.parameter_name,
-              result: r.result_value || "—",
-              approved: Boolean(isApprovedParam),
-              observedValue: r.result_value || "—",
-              unit: resolvedUnit,
-              referenceRange: resolvedRefRange,
-              status: qcStatus,
-            };
-          });
-        } else if (storedParamsStr) {
-          try {
-            const parsed = JSON.parse(storedParamsStr);
-            itemParameters = convertTestParamsToQCParams(parsed).map((p) => ({
-              ...p,
-              approved:
+              if (qcStatus === "Critical") hasCriticalParam = true;
+
+              const isApprovedParam =
                 isApproved ||
                 rawItemStatus === "REPORT GENERATED" ||
-                reviewedParamsMap.get(p.parameter.toLowerCase().trim()) === true ||
-                Boolean(p.approved),
-            }));
-          } catch {}
-        }
+                r.result_status === "Approved" ||
+                reviewedParamsMap.get(r.parameter_name.toLowerCase().trim()) === true ||
+                (r.lab_result_id && reviewedParamsMap.get(r.lab_result_id) === true);
 
-        const hasCriticalParam = itemParameters.some((p) => p.status === "Critical");
+              allParameters.push({
+                id: r.lab_result_id || `res_${Math.random()}`,
+                parameter: r.parameter_name,
+                result: r.result_value || "—",
+                approved: Boolean(isApprovedParam),
+                observedValue: r.result_value || "—",
+                unit: resolvedUnit,
+                referenceRange: resolvedRefRange,
+                status: qcStatus,
+                testName: oiTestName,
+              });
+            });
+          } else {
+            const storedParamsStr = typeof window !== "undefined"
+              ? localStorage.getItem(`testing_sample_params_${item.lab_order_item_id}`) ||
+                localStorage.getItem(`testing_sample_params_item-${item.lab_order_item_id}`) ||
+                localStorage.getItem(`testing_sample_params_smp-${item.lab_order_item_id}`)
+              : null;
+            let fallbackParams = getDefaultQCParametersForPanel(oiTestName);
+            if (storedParamsStr) {
+              try {
+                fallbackParams = convertTestParamsToQCParams(JSON.parse(storedParamsStr));
+              } catch {}
+            }
+            fallbackParams.forEach((p) => {
+              if (p.status === "Critical") hasCriticalParam = true;
+              allParameters.push({
+                ...p,
+                testName: oiTestName,
+                approved:
+                  isApproved ||
+                  rawItemStatus === "REPORT GENERATED" ||
+                  reviewedParamsMap.get(p.parameter.toLowerCase().trim()) === true ||
+                  Boolean(p.approved),
+              });
+            });
+          }
+        });
+
+        // Determine overall review status
+        const storedReviewStatus = typeof window !== "undefined"
+          ? localStorage.getItem(`report_status_${primaryItem.lab_order_item_id}`) ||
+            localStorage.getItem(`report_status_item-${primaryItem.lab_order_item_id}`) ||
+            localStorage.getItem(`report_status_${orderId}`)
+          : null;
+
+        const isOrderFullyReportGenerated = orderItems.every((it) => (it.item_status || "").toUpperCase() === "REPORT GENERATED");
 
         const status: "GENERATED" | "REVIEWED" | "UNDER_REVIEW" | "CRITICAL" =
-          isApproved || rawItemStatus === "REPORT GENERATED"
+          isApproved || isOrderFullyReportGenerated
             ? "GENERATED"
+            : pendingItems.length > 0
+            ? "UNDER_REVIEW"
             : storedReviewStatus === "REVIEWED"
             ? "REVIEWED"
             : hasCriticalParam || storedReviewStatus === "CRITICAL"
             ? "CRITICAL"
             : "UNDER_REVIEW";
 
-        const storedResult = typeof window !== "undefined"
-          ? localStorage.getItem(`testing_sample_result_${item.lab_order_item_id}`)
-          : null;
-
-        const dbSummary =
-          item.lab_result && item.lab_result.length > 0
-            ? item.lab_result
-                .filter((r) => r.result_value && r.result_value.trim() !== "")
-                .map((r) => `${r.parameter_name.split(" ")[0]}: ${r.result_value}`)
-                .join(", ")
-            : null;
-
         const findingsSummary =
-          storedResult ||
-          dbSummary ||
-          item.remarks ||
-          (isTestingCompleted
-            ? "Testing completed on analyzer bench. All test parameters entered and awaiting review."
-            : isVerified
-              ? "Sample verified. Analyzer test parameters entered and awaiting review."
-              : "Sample intake in progress. Awaiting verification and testing.");
+          pendingItems.length > 0
+            ? `Waiting for: ${pendingTestNames.join(", ")} (${completedItems.length}/${orderItems.length} tests completed)`
+            : allParameters.filter((p) => p.result && p.result !== "—").length > 0
+            ? allParameters
+                .filter((p) => p.result && p.result !== "—")
+                .slice(0, 4)
+                .map((p) => `${p.parameter.split(" ")[0]}: ${p.result}`)
+                .join(", ")
+            : "Testing completed for all order tests. Queued for Pathologist review.";
 
-        existingReportIds.add(item.lab_order_item_id);
-        existingSampleIds.add(sampleBarcode);
+        existingReportOrderIds.add(orderId);
+        orderItems.forEach((it) => {
+          existingReportIds.add(it.lab_order_item_id);
+          existingReportItemIds.add(it.lab_order_item_id);
+          existingReportIds.add(`item-${it.lab_order_item_id}`);
+          const bc = it.sample_collection?.[0]?.barcode || it.barcode;
+          if (bc) {
+            existingBarcodes.add(bc);
+            existingSampleIds.add(bc);
+          }
+        });
 
-        const rawTargetDate = item.target_date || (parentOrder as any)?.target_date;
+        const rawTargetDate = primaryItem.target_date || (parentOrder as any)?.target_date;
         const targetDateFormatted = rawTargetDate ? formatTargetDate(rawTargetDate) : undefined;
         const targetDateIso = rawTargetDate ? (normalizeToIsoDate(rawTargetDate) || undefined) : undefined;
 
         mappedList.push({
-          id: `item-${item.lab_order_item_id}`,
-          reportId: `RPT-PENDING-${item.lab_order_item_id.slice(-6)}`,
-          requestId: item.lab_order_id,
+          id: `item-${primaryItem.lab_order_item_id}`,
+          reportId: `RPT-PENDING-${orderId.slice(-6)}`,
+          requestId: orderId,
+          labOrderId: orderId,
+          labOrderItemId: primaryItem.lab_order_item_id,
+          labOrderItemIds: orderItems.map((it) => it.lab_order_item_id),
+          testNames: allTestNames,
+          pendingTests: pendingTestNames.length > 0 ? pendingTestNames : undefined,
+          isCombined: orderItems.length > 1,
           barcode: sampleBarcode,
           sampleId: sampleBarcode,
           patientId,
@@ -1094,28 +1220,30 @@ export default function ReportGeneration() {
           patientEmail: patient?.patient_email || `${patientName.toLowerCase().replace(/\s+/g, ".")}@email.com`,
           doctorName,
           doctorEmail,
-          testPanel: testName,
-          generatedDate: formatReportDate(item.created_at || parentOrder?.order_datetime),
-          completedDate: isTestingCompleted ? formatReportDate(item.updated_at || new Date()) : "-",
-          completedBy: item.sample_collection?.[0]?.collected_by || (isTestingCompleted ? "Lab Technician" : "Pending"),
+          testPanel,
+          generatedDate: formatReportDate(primaryItem.created_at || parentOrder?.order_datetime),
+          completedDate: completedItems.length === orderItems.length ? formatReportDate(primaryItem.updated_at || new Date()) : "Pending",
+          completedBy: primaryItem.sample_collection?.[0]?.collected_by || "Lab Technician",
           sampleType,
           status,
           findingsSummary,
-          parameters: itemParameters,
-          overallDecision: isApproved ? "Approved" : isVerified ? "Approved" : "Pending",
+          parameters: allParameters,
+          overallDecision: isApproved ? "Approved" : "Pending",
           reviewComments: "",
-          clinicalCorrelation: `Diagnostic test for ${testName}. Correlate with clinical diagnosis.`,
+          clinicalCorrelation: `Diagnostic test for ${testPanel}. Correlate with clinical diagnosis.`,
           approvalRemarks: isApproved ? "Report approved and certified." : "",
           approverName: "Dr. Sarah Johnson",
           approverRole: "Senior Pathologist",
           signatureUrl: "certified-default",
           reportFile:
             typeof window !== "undefined"
-              ? localStorage.getItem(`report_pdf_${item.lab_order_item_id}`) ||
-                localStorage.getItem(`report_pdf_item-${item.lab_order_item_id}`)
+              ? localStorage.getItem(`report_pdf_${orderId}`) ||
+                localStorage.getItem(`report_pdf_${primaryItem.lab_order_item_id}`) ||
+                localStorage.getItem(`report_pdf_item-${primaryItem.lab_order_item_id}`)
               : null,
           targetDate: targetDateFormatted,
           targetDateIso,
+          isWalkIn,
         });
       });
 
@@ -1184,18 +1312,42 @@ export default function ReportGeneration() {
       allCompletedSamples.forEach((s) => {
         const sampleId = s.sampleId || s.id;
         const barcode = s.barcode || "";
+        const rawId = String(s.id || "").replace(/^rep-/, "").replace(/^item-/, "");
 
-        // Check if this sample is already in mappedList
+        // Match against real database item & order
+        const matchedItem =
+          itemMap.get(rawId) ||
+          itemMap.get(s.id) ||
+          (barcode ? itemByBarcodeMap.get(barcode) : null) ||
+          (sampleId ? itemBySampleIdMap.get(sampleId) : null);
+
+        const realOrderId = s.labOrderId || matchedItem?.lab_order_id;
+        const realOrderItemId = s.labOrderItemId || matchedItem?.lab_order_item_id || (rawId.startsWith("LOI") ? rawId : undefined);
+        const matchedOrder = realOrderId ? orderMap.get(realOrderId) : null;
+        const isWalkIn = matchedOrder
+          ? (!matchedOrder.appointment_id && (/walk-?in/i.test(matchedOrder.clinical_notes || "") || matchedOrder.clinical_notes === "Walk-in laboratory registration"))
+          : false;
+
+        // Check if this sample is already in mappedList or has an existing report
         const alreadyExists = mappedList.some(
           (m) =>
+            (realOrderId && (m.labOrderId === realOrderId || m.requestId === realOrderId)) ||
+            (realOrderItemId && (m.labOrderItemId === realOrderItemId || m.id === `item-${realOrderItemId}` || m.id === realOrderItemId)) ||
+            (barcode && (m.barcode === barcode || m.requestId === barcode)) ||
+            (sampleId && (m.sampleId === sampleId || m.reportId.includes(sampleId))) ||
             m.id === s.id ||
             m.id === `rep-${s.id}` ||
-            m.id === `item-${s.id}` ||
-            (sampleId && (m.sampleId === sampleId || m.reportId.includes(sampleId))) ||
-            (barcode && m.requestId === barcode)
+            m.id === `item-${s.id}`
         );
 
-        if (alreadyExists) return;
+        if (
+          alreadyExists ||
+          (realOrderId && existingReportOrderIds.has(realOrderId)) ||
+          (realOrderItemId && existingReportItemIds.has(realOrderItemId)) ||
+          (barcode && existingBarcodes.has(barcode))
+        ) {
+          return;
+        }
 
         const isApproved = typeof window !== "undefined" && (
           localStorage.getItem(`report_approved_rep-${s.id}`) === "GENERATED" ||
@@ -1244,11 +1396,15 @@ export default function ReportGeneration() {
         const targetDateFormatted = rawTargetDate ? formatTargetDate(rawTargetDate) : undefined;
         const targetDateIso = s.targetDateIso || (rawTargetDate ? (normalizeToIsoDate(rawTargetDate) || undefined) : undefined);
 
+        const resolvedRequestId = realOrderId || (barcode ? barcode : `TRF-${sampleId}`);
+
         mappedList.push({
-          id: `rep-${s.id}`,
+          id: realOrderItemId ? `item-${realOrderItemId}` : `rep-${s.id}`,
           reportId,
-          requestId: barcode || `TRF-${sampleId}`,
-          barcode: getDisplayBarcode({ id: s.id, sampleId, barcode }),
+          requestId: resolvedRequestId,
+          labOrderId: realOrderId,
+          labOrderItemId: realOrderItemId,
+          barcode: barcode || getDisplayBarcode({ id: s.id, sampleId, barcode }),
           sampleId,
           patientId: s.patientId || "P000124",
           patientPid: s.patientPid || s.patientId || "P000124",
@@ -1281,19 +1437,29 @@ export default function ReportGeneration() {
               : null,
           targetDate: targetDateFormatted,
           targetDateIso,
+          isWalkIn,
         });
 
         existingSampleIds.add(sampleId);
         if (barcode) existingBarcodes.add(barcode);
+        if (realOrderId) existingReportOrderIds.add(realOrderId);
+        if (realOrderItemId) existingReportItemIds.add(realOrderItemId);
       });
 
-      
       // Strict filter: ONLY samples that are tested and completed (or reports already generated) appear in Report Generation
       const completedOnlyReports = mappedList.filter((r) => {
         if (r.status === "GENERATED") return true;
         if (r.status === "DRAFT") return false;
+        if (r.pendingTests && r.pendingTests.length > 0) return true;
+        if (r.labOrderId && existingReportOrderIds.has(r.labOrderId)) return true;
 
         const rawId = r.id.replace("rep-", "").replace("item-", "");
+
+        // 0. Check real database item status
+        const dbItem = itemMap.get(rawId) || (r.barcode ? itemByBarcodeMap.get(r.barcode) : null);
+        if (dbItem && ["COMPLETED", "REPORT GENERATED"].includes((dbItem.item_status || "").toUpperCase())) {
+          return true;
+        }
 
         // 1. Check if marked completed in localStorage
         const storedStatus = typeof window !== "undefined"
@@ -1478,7 +1644,16 @@ export default function ReportGeneration() {
     }
 
     // Persist parameter approval states to PostgreSQL database
-    if (rawId && !rawId.startsWith("s") && !rawId.startsWith("ts-")) {
+    const resolvedReviewItemId =
+      selectedReport.labOrderItemId ||
+      (rawId.startsWith("LOI") ? rawId : undefined) ||
+      dbItemsRef.current.find(
+        (it) =>
+          (selectedReport.barcode && (it.barcode === selectedReport.barcode || it.sample_collection?.some((sc: any) => sc.barcode === selectedReport.barcode))) ||
+          (selectedReport.sampleId && it.sample_collection?.some((sc: any) => sc.sample_collection_id === selectedReport.sampleId))
+      )?.lab_order_item_id;
+
+    if (resolvedReviewItemId) {
       const batchParams = currentParameters.map((p) => ({
         parameter_name: p.parameter,
         result_value: p.result || "",
@@ -1489,7 +1664,7 @@ export default function ReportGeneration() {
       }));
 
       await labResultApi.batchSave({
-        lab_order_item_id: rawId,
+        lab_order_item_id: resolvedReviewItemId,
         barcode: selectedReport.barcode,
         sample_type: selectedReport.sampleType,
         markCompleted: true,
@@ -1500,6 +1675,25 @@ export default function ReportGeneration() {
     }
 
     if (proceedToApproval) {
+      if (selectedReport.pendingTests && selectedReport.pendingTests.length > 0) {
+        toast({
+          title: "Cannot Approve Incomplete Report",
+          description: `This lab order is waiting for ${selectedReport.pendingTests.join(", ")}. All tests must be completed before clinical approval.`,
+          variant: "destructive",
+        });
+        return;
+      }
+      if (!canApproveReport(selectedReport)) {
+        toast({
+          title: "Approval Restricted",
+          description:
+            isLabTech && !selectedReport.isWalkIn
+              ? "Lab Technicians can only approve standalone walk-in laboratory reports. Doctor-referred orders require clinical doctor approval."
+              : "Only authorized Doctors, Administrators, or Lab Technicians (walk-in) can perform report approval.",
+          variant: "destructive",
+        });
+        return;
+      }
       handleOpenApproveResults({
         ...selectedReport,
         status: updatedStatus,
@@ -1518,6 +1712,25 @@ export default function ReportGeneration() {
 
   // Handlers for Approve Results
   const handleOpenApproveResults = (report: ReportItem) => {
+    if (report.pendingTests && report.pendingTests.length > 0) {
+      toast({
+        title: "Cannot Approve Incomplete Report",
+        description: `This lab order is waiting for ${report.pendingTests.join(", ")}. All tests must be completed before clinical approval.`,
+        variant: "destructive",
+      });
+      return;
+    }
+    if (!canApproveReport(report)) {
+      toast({
+        title: "Approval Restricted",
+        description:
+          isLabTech && !report.isWalkIn
+            ? "Lab Technicians can only approve standalone walk-in laboratory reports. Doctor-referred orders require clinical doctor approval."
+            : "Only authorized Doctors, Administrators, or Lab Technicians (walk-in) can perform report approval.",
+        variant: "destructive",
+      });
+      return;
+    }
     setSelectedReport(report);
     setClinicalCorrelation(
       report.clinicalCorrelation ||
@@ -1528,8 +1741,14 @@ export default function ReportGeneration() {
         report.findingsSummary ||
         "All parameters verified and within acceptable limits.",
     );
-    setApproverName(report.approverName || (currentUser?.username ? `Dr. ${currentUser.username}` : "Dr. Sarah Johnson"));
-    setApproverRole(report.approverRole || "Senior Pathologist");
+    const defaultApproverName = isLabTech
+      ? (currentUser?.username ? `${currentUser.username} (Lab Technician)` : "Authorized Lab Technician")
+      : (currentUser?.username ? `Dr. ${currentUser.username}` : "Dr. Sarah Johnson");
+    const defaultApproverRole = isLabTech
+      ? "Authorized Lab Technician"
+      : "Senior Pathologist";
+    setApproverName(report.approverName || defaultApproverName);
+    setApproverRole(report.approverRole || defaultApproverRole);
     setApprovalDateTime(report.approvalDate || new Date().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }));
     setDigitalSignature(report.signatureUrl || "certified-default");
     setViewMode("approve-results");
@@ -1573,6 +1792,25 @@ export default function ReportGeneration() {
 
   const handleConfirmApproveAndSign = async (viewDeliveredDirectly = false) => {
     if (!selectedReport) return;
+    if (selectedReport.pendingTests && selectedReport.pendingTests.length > 0) {
+      toast({
+        title: "Cannot Approve Incomplete Report",
+        description: `This lab order is waiting for ${selectedReport.pendingTests.join(", ")}. All tests must be completed before clinical approval.`,
+        variant: "destructive",
+      });
+      return;
+    }
+    if (!canApproveReport(selectedReport)) {
+      toast({
+        title: "Approval Restricted",
+        description:
+          isLabTech && !selectedReport.isWalkIn
+            ? "Lab Technicians can only approve standalone walk-in laboratory reports. Doctor-referred orders require clinical doctor approval."
+            : "Only authorized Doctors, Administrators, or Lab Technicians (walk-in) can perform report approval.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (!digitalSignature) {
       toast({
         title: "Digital Signature Required",
@@ -1627,8 +1865,8 @@ export default function ReportGeneration() {
         clinicalRemarks: approvalRemarks || selectedReport.findingsSummary,
         clinicalCorrelation,
         approvalRemarks,
-        approverName: approverName || "Sarah Johnson",
-        approverRole: approverRole || "Senior Pathologist (MD, DNB)",
+        approverName: approverName || (isLabTech ? (currentUser?.username || "Authorized Lab Technician") : "Sarah Johnson"),
+        approverRole: approverRole || (isLabTech ? "Authorized Lab Technician" : "Senior Pathologist (MD, DNB)"),
         approvalDate: approvalDateTime,
         signatureUrl: digitalSignature,
         overallDecision: "Approved",
@@ -1641,17 +1879,54 @@ export default function ReportGeneration() {
 
     try {
       const rawId = selectedReport.id.replace("rep-", "").replace("item-", "");
-      // Local temporary sample rows are not persisted orders and cannot become saved reports.
-      if (
-        selectedReport.requestId &&
-        !selectedReport.requestId.startsWith("TRF") &&
-        !selectedReport.requestId.startsWith("REQ") &&
-        !selectedReport.requestId.startsWith("BC")
-      ) {
+
+      // Resolve the actual persisted laboratory order and order item IDs:
+      let resolvedLabOrderId = selectedReport.labOrderId;
+      let resolvedOrderItemId = selectedReport.labOrderItemId;
+
+      // 1. If not directly present on selectedReport, try to match from dbItemsRef:
+      if (!resolvedLabOrderId || !resolvedOrderItemId) {
+        const foundItem = dbItemsRef.current.find((it) =>
+          (resolvedOrderItemId && it.lab_order_item_id === resolvedOrderItemId) ||
+          (rawId && it.lab_order_item_id === rawId) ||
+          (selectedReport.barcode && (it.barcode === selectedReport.barcode || it.sample_collection?.some((sc: any) => sc.barcode === selectedReport.barcode))) ||
+          (selectedReport.sampleId && it.sample_collection?.some((sc: any) => sc.sample_collection_id === selectedReport.sampleId)) ||
+          (selectedReport.requestId && (it.lab_order_item_id === selectedReport.requestId || it.lab_order_id === selectedReport.requestId))
+        );
+        if (foundItem) {
+          if (!resolvedLabOrderId) resolvedLabOrderId = foundItem.lab_order_id;
+          if (!resolvedOrderItemId) resolvedOrderItemId = foundItem.lab_order_item_id;
+        }
+      }
+
+      // 2. If labOrderId still not found, check dbOrdersRef:
+      if (!resolvedLabOrderId) {
+        const foundOrder = dbOrdersRef.current.find((ord) =>
+          ord.lab_order_id === selectedReport.requestId ||
+          (ord as any).order_number === selectedReport.requestId ||
+          ord.lab_order_id === selectedReport.labOrderId
+        );
+        if (foundOrder) {
+          resolvedLabOrderId = foundOrder.lab_order_id;
+        }
+      }
+
+      // 3. Fallbacks: if requestId or rawId are valid IDs:
+      if (!resolvedLabOrderId && selectedReport.requestId && selectedReport.requestId.startsWith("LAB")) {
+        resolvedLabOrderId = selectedReport.requestId;
+      }
+      if (!resolvedOrderItemId && rawId.startsWith("LOI")) {
+        resolvedOrderItemId = rawId;
+      }
+
+      // Only attempt backend persistence if linked to a persisted laboratory order or order item:
+      if (resolvedLabOrderId || resolvedOrderItemId || selectedReport.barcode) {
         if (generatedPdfBase64) {
           try {
             const response = await labReportApi.create({
-              lab_order_id: selectedReport.requestId,
+              lab_order_id: resolvedLabOrderId || "",
+              lab_order_item_id: resolvedOrderItemId,
+              barcode: selectedReport.barcode,
               report_number: selectedReport.reportId.startsWith("RPT-PENDING-") ? undefined : selectedReport.reportId,
               report_status: "Generated",
               report_file: generatedPdfBase64,
@@ -1679,6 +1954,8 @@ export default function ReportGeneration() {
                 ...selectedReport,
                 id: saved.lab_report_id,
                 reportId: saved.lab_report_id,
+                labOrderId: saved.lab_order_id || resolvedLabOrderId,
+                labOrderItemId: saved.lab_order_item_id || resolvedOrderItemId,
                 status: "GENERATED",
                 clinicalCorrelation,
                 approvalRemarks,
@@ -1708,24 +1985,49 @@ export default function ReportGeneration() {
         }
       } else {
         reportPersistenceMessage =
-          "This report is not linked to a persisted laboratory order and cannot be saved to the report archive.";
+          "This report is not linked to a persisted laboratory order and cannot be saved to the report archive. Please ensure the patient and laboratory order are registered in the database.";
       }
 
       if (reportSavedToBackend && typeof window !== "undefined") {
         try {
-          const savedId = selectedReport.id.startsWith("item-") ? "" : selectedReport.id;
+          const savedId = actualSavedReportId;
           localStorage.setItem(`report_status_${selectedReport.id}`, "GENERATED");
+          if (savedId) localStorage.setItem(`report_status_${savedId}`, "GENERATED");
+          if (resolvedOrderItemId) {
+            localStorage.setItem(`report_status_${resolvedOrderItemId}`, "GENERATED");
+            localStorage.setItem(`report_approved_${resolvedOrderItemId}`, "GENERATED");
+            localStorage.setItem(`report_params_${resolvedOrderItemId}`, JSON.stringify(certifiedParameters));
+            if (generatedPdfBase64) localStorage.setItem(`report_pdf_${resolvedOrderItemId}`, generatedPdfBase64);
+          }
+          if (selectedReport.labOrderItemIds && Array.isArray(selectedReport.labOrderItemIds)) {
+            selectedReport.labOrderItemIds.forEach((oiId) => {
+              localStorage.setItem(`report_status_${oiId}`, "GENERATED");
+              localStorage.setItem(`report_approved_${oiId}`, "GENERATED");
+              localStorage.setItem(`report_params_${oiId}`, JSON.stringify(certifiedParameters));
+              if (generatedPdfBase64) localStorage.setItem(`report_pdf_${oiId}`, generatedPdfBase64);
+            });
+          }
+          if (resolvedLabOrderId) {
+            localStorage.setItem(`report_status_${resolvedLabOrderId}`, "GENERATED");
+            localStorage.setItem(`report_approved_${resolvedLabOrderId}`, "GENERATED");
+            if (generatedPdfBase64) localStorage.setItem(`report_pdf_${resolvedLabOrderId}`, generatedPdfBase64);
+          }
           localStorage.setItem(`report_approved_${selectedReport.id}`, "GENERATED");
+          if (savedId) localStorage.setItem(`report_approved_${savedId}`, "GENERATED");
           localStorage.setItem(`report_params_${selectedReport.id}`, JSON.stringify(certifiedParameters));
-          if (generatedPdfBase64) localStorage.setItem(`report_pdf_${selectedReport.id}`, generatedPdfBase64);
-          if (savedId) localStorage.setItem(`report_pdf_${savedId}`, generatedPdfBase64 || "");
+          if (savedId) localStorage.setItem(`report_params_${savedId}`, JSON.stringify(certifiedParameters));
+          if (generatedPdfBase64) {
+            localStorage.setItem(`report_pdf_${selectedReport.id}`, generatedPdfBase64);
+            if (savedId) localStorage.setItem(`report_pdf_${savedId}`, generatedPdfBase64);
+          }
         } catch (storageError) {
           console.warn("Could not cache saved report locally:", storageError);
         }
       }
 
       // 6. Update lab_result individual parameter rows to Approved status in database
-      if (rawId && !rawId.startsWith("s") && !rawId.startsWith("ts-")) {
+      const itemToUpdate = resolvedOrderItemId || (rawId.startsWith("LOI") ? rawId : undefined);
+      if (itemToUpdate) {
         const batchParams = certifiedParameters.map((p) => ({
           parameter_name: p.parameter,
           result_value: p.result || "",
@@ -1736,7 +2038,7 @@ export default function ReportGeneration() {
         }));
 
         await labResultApi.batchSave({
-          lab_order_item_id: rawId,
+          lab_order_item_id: itemToUpdate,
           barcode: selectedReport.barcode,
           sample_type: selectedReport.sampleType,
           markCompleted: true,
@@ -1747,10 +2049,9 @@ export default function ReportGeneration() {
       }
 
       // 7. Update lab_order_item status to Report Generated
-      const realItemId = selectedReport.id.replace("item-", "").replace("rep-", "");
-      if (realItemId && !realItemId.startsWith("s") && !realItemId.startsWith("ts-")) {
+      if (itemToUpdate) {
         await labOrderItemApi
-          .update(realItemId, {
+          .update(itemToUpdate, {
             item_status: "Report Generated",
             remarks: approvalRemarks || "Report Approved & Digitally Signed",
           })
@@ -2230,39 +2531,53 @@ export default function ReportGeneration() {
                     </tr>
                   </thead>
                   <tbody className="text-gray-900 font-medium">
-                    {(selectedReport.parameters && selectedReport.parameters.length > 0 ? selectedReport.parameters : DEFAULT_QC_PARAMETERS).map((p, idx) => {
-                      const statusLower = String(p.status || "").toLowerCase();
-                      const isCritical = statusLower.includes("crit");
-                      const isAbnormal = !isCritical && (statusLower.includes("abnormal") || statusLower.includes("high") || statusLower.includes("low") || statusLower.includes("warn"));
+                    {(() => {
+                      const paramList = selectedReport.parameters && selectedReport.parameters.length > 0 ? selectedReport.parameters : DEFAULT_QC_PARAMETERS;
+                      return paramList.map((p, idx) => {
+                        const showSubheader = p.testName && (idx === 0 || paramList[idx - 1]?.testName !== p.testName);
+                        const statusLower = String(p.status || "").toLowerCase();
+                        const isCritical = statusLower.includes("crit");
+                        const isAbnormal = !isCritical && (statusLower.includes("abnormal") || statusLower.includes("high") || statusLower.includes("low") || statusLower.includes("warn"));
 
-                      return (
-                        <tr
-                          key={idx}
-                          className="hover:bg-slate-50/50 border border-black"
-                        >
-                          <td className="py-2 px-4 font-semibold text-gray-900 border border-black">
-                            {p.parameter}
-                          </td>
-                          <td
-                            className={`py-2 px-4 text-center font-mono border border-black ${
-                              isCritical
-                                ? "text-red-600 font-bold"
-                                : isAbnormal
-                                ? "text-[#ca8a04] font-bold"
-                                : "text-black font-medium"
-                            }`}
-                          >
-                            {p.result}
-                          </td>
-                          <td className="py-2 px-4 text-center border border-black">
-                            {p.unit || resolveStandardParameterUnit(p.parameter, selectedReport.testPanel) || "—"}
-                          </td>
-                          <td className="py-2 px-4 text-center border border-black">
-                            {p.referenceRange || resolveStandardParameterRefRange(p.parameter, selectedReport.patientAgeGender, selectedReport.testPanel) || "—"}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                        return (
+                          <React.Fragment key={idx}>
+                            {showSubheader && (
+                              <tr className="bg-slate-100 font-bold text-slate-800 text-[11px] uppercase border border-black">
+                                <td colSpan={4} className="py-2 px-4 border border-black bg-slate-100">
+                                  <span className="text-blue-800 font-bold">
+                                    TEST: {p.testName}
+                                  </span>
+                                </td>
+                              </tr>
+                            )}
+                            <tr
+                              className="hover:bg-slate-50/50 border border-black"
+                            >
+                              <td className="py-2 px-4 font-semibold text-gray-900 border border-black">
+                                {p.parameter}
+                              </td>
+                              <td
+                                className={`py-2 px-4 text-center font-mono border border-black ${
+                                  isCritical
+                                    ? "text-red-600 font-bold"
+                                    : isAbnormal
+                                    ? "text-[#ca8a04] font-bold"
+                                    : "text-black font-medium"
+                                }`}
+                              >
+                                {p.result}
+                              </td>
+                              <td className="py-2 px-4 text-center border border-black">
+                                {p.unit || resolveStandardParameterUnit(p.parameter, selectedReport.testPanel) || "—"}
+                              </td>
+                              <td className="py-2 px-4 text-center border border-black">
+                                {p.referenceRange || resolveStandardParameterRefRange(p.parameter, selectedReport.patientAgeGender, selectedReport.testPanel) || "—"}
+                              </td>
+                            </tr>
+                          </React.Fragment>
+                        );
+                      });
+                    })()}
                   </tbody>
                 </table>
               </section>
@@ -2947,7 +3262,7 @@ export default function ReportGeneration() {
                       {digitalSignature === "certified-default" ? (
                         <div className="flex flex-col items-center justify-center select-none">
                           <span className="font-serif italic text-3xl text-[#0b4079] tracking-wider font-bold">
-                            Dr. Sarah Johnson
+                            {approverName || (isLabTech ? "Authorized Lab Technician" : "Dr. Sarah Johnson")}
                           </span>
                           <span className="text-[11px] font-mono text-slate-400 mt-1">
                             Digitally Signed &amp; Timestamped • SHA256: 4f8b2e...
@@ -2963,7 +3278,7 @@ export default function ReportGeneration() {
                                 fillRule="evenodd"
                               />
                             </svg>
-                            Certified Pathologist Signature
+                            {isLabTech ? "Authorized Lab Technician Signature" : "Certified Pathologist Signature"}
                           </span>
                         </div>
                       ) : digitalSignature ? (
@@ -3105,6 +3420,25 @@ export default function ReportGeneration() {
                   </span>
                 </div>
               )}
+              {/* Incomplete / Pending tests warning banner */}
+              {selectedReport.pendingTests && selectedReport.pendingTests.length > 0 && (
+                <div className="mb-4 p-3.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between text-amber-900 gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Clock className="w-5 h-5 text-amber-600 shrink-0" />
+                    <div>
+                      <p className="text-xs font-bold text-amber-900">
+                        Incomplete Lab Order — Waiting for Pending Test(s)
+                      </p>
+                      <p className="text-[11px] text-amber-700">
+                        This combined report cannot be approved or finalized until all tests in order {selectedReport.requestId} are completed. Waiting for: <span className="font-semibold text-amber-950">{selectedReport.pendingTests.join(", ")}</span>.
+                      </p>
+                    </div>
+                  </div>
+                  <span className="px-2.5 py-1 rounded text-[10px] font-extrabold bg-amber-600 text-white tracking-wider uppercase shrink-0">
+                    WAITING FOR TESTS
+                  </span>
+                </div>
+              )}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h1 className="text-2xl font-bold text-slate-900 tracking-tight md:max-lg:text-xl">
@@ -3143,8 +3477,13 @@ export default function ReportGeneration() {
                       <span className="w-36 text-slate-500 font-normal shrink-0">
                         Barcode
                       </span>
-                      <span className="font-semibold text-slate-900 font-mono">
+                      <span className="font-semibold text-slate-900 font-mono flex items-center gap-2">
                         {getDisplayBarcode(selectedReport)}
+                        {selectedReport.isWalkIn && (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-700 border border-blue-200 uppercase tracking-wide">
+                            Walk-in
+                          </span>
+                        )}
                       </span>
                     </div>
                     <div className="flex items-baseline">
@@ -3296,55 +3635,69 @@ export default function ReportGeneration() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-slate-700">
-                      {currentParameters.map((p) => (
-                        <tr
-                          key={p.id}
-                          className="hover:bg-slate-50/70 transition-colors"
-                        >
-                          <td className="py-3 px-6 font-medium text-slate-900">
-                            {p.parameter}
-                          </td>
-                          <td className="py-3 px-6 text-slate-500 font-medium border-l border-slate-100 font-mono">
-                            {p.result}
-                          </td>
-                          <td className="py-3 px-6 text-slate-600 border-l border-slate-100">
-                            {p.unit}
-                          </td>
-                          <td className="py-3 px-6 text-slate-600 border-l border-slate-100">
-                            {p.referenceRange}
-                          </td>
-                          <td className="py-3 px-6 text-center border-l border-slate-100">
-                            {p.status === "Normal" ? (
-                              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-medium text-emerald-700 bg-emerald-50">
-                                Normal
-                              </span>
-                            ) : p.status === "Critical" ? (
-                              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-medium text-red-700 bg-red-50">
-                                Critical
-                              </span>
-                            ) : (
-                              <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-medium text-amber-700 bg-amber-50">
-                                Abnormal
-                              </span>
+                      {currentParameters.map((p, idx) => {
+                        const showSubheader = p.testName && (idx === 0 || currentParameters[idx - 1]?.testName !== p.testName);
+                        return (
+                          <React.Fragment key={p.id}>
+                            {showSubheader && (
+                              <tr className="bg-slate-100/90 font-bold text-slate-800 text-xs tracking-wider uppercase">
+                                <td colSpan={6} className="py-2.5 px-6 border-y border-slate-200">
+                                  <span className="inline-flex items-center gap-1.5 text-blue-700 font-bold">
+                                    <FlaskConical className="w-3.5 h-3.5" />
+                                    TEST: {p.testName}
+                                  </span>
+                                </td>
+                              </tr>
                             )}
-                          </td>
-                          <td className="py-3 px-6 text-center border-l border-slate-100">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleToggleParameterApproval(p.id)
-                              }
-                              className={`px-4 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
-                                p.approved
-                                  ? "bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100"
-                                  : "text-blue-600 border border-blue-200 hover:bg-blue-50"
-                              }`}
+                            <tr
+                              className="hover:bg-slate-50/70 transition-colors"
                             >
-                              {p.approved ? "Approved ✓" : "Approve"}
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                              <td className="py-3 px-6 font-medium text-slate-900">
+                                {p.parameter}
+                              </td>
+                              <td className="py-3 px-6 text-slate-500 font-medium border-l border-slate-100 font-mono">
+                                {p.result}
+                              </td>
+                              <td className="py-3 px-6 text-slate-600 border-l border-slate-100">
+                                {p.unit}
+                              </td>
+                              <td className="py-3 px-6 text-slate-600 border-l border-slate-100">
+                                {p.referenceRange}
+                              </td>
+                              <td className="py-3 px-6 text-center border-l border-slate-100">
+                                {p.status === "Normal" ? (
+                                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-medium text-emerald-700 bg-emerald-50">
+                                    Normal
+                                  </span>
+                                ) : p.status === "Critical" ? (
+                                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-medium text-red-700 bg-red-50">
+                                    Critical
+                                  </span>
+                                ) : (
+                                  <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-medium text-amber-700 bg-amber-50">
+                                    Abnormal
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-6 text-center border-l border-slate-100">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleToggleParameterApproval(p.id)
+                                  }
+                                  className={`px-4 py-1 text-xs font-medium rounded transition-colors cursor-pointer ${
+                                    p.approved
+                                      ? "bg-emerald-50 text-emerald-700 border border-emerald-300 hover:bg-emerald-100"
+                                      : "text-blue-600 border border-blue-200 hover:bg-blue-50"
+                                  }`}
+                                >
+                                  {p.approved ? "Approved ✓" : "Approve"}
+                                </button>
+                              </td>
+                            </tr>
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -3473,7 +3826,21 @@ export default function ReportGeneration() {
                   <button
                     type="button"
                     onClick={() => handleSubmitReview(true)}
-                    className="inline-flex items-center gap-2 bg-[#12a136] hover:bg-[#0f8b2e] text-white font-medium px-6 py-2.5 rounded-lg shadow-sm transition-all focus:outline-none focus:ring-2 focus:ring-[#12a136] text-sm cursor-pointer"
+                    disabled={!canApproveReport(selectedReport)}
+                    className={`inline-flex items-center gap-2 font-medium px-6 py-2.5 rounded-lg shadow-sm transition-all text-sm ${
+                      !canApproveReport(selectedReport)
+                        ? "bg-slate-300 text-slate-500 cursor-not-allowed opacity-70"
+                        : "bg-[#12a136] hover:bg-[#0f8b2e] text-white focus:outline-none focus:ring-2 focus:ring-[#12a136] cursor-pointer"
+                    }`}
+                    title={
+                      Boolean(selectedReport.pendingTests && selectedReport.pendingTests.length > 0)
+                        ? `Cannot approve: waiting for ${selectedReport.pendingTests?.join(", ")}`
+                        : isLabTech && !selectedReport.isWalkIn
+                        ? "Lab Technicians can only approve walk-in orders. Doctor-referred orders require clinician approval."
+                        : !canApproveReport(selectedReport)
+                        ? "Only authorized Doctors, Administrators, or Lab Technicians (walk-in) can approve reports"
+                        : "Proceed to Approve & Sign"
+                    }
                   >
                     <span>Proceed to Approve &amp; Sign</span>
                     <svg
@@ -3920,9 +4287,16 @@ export default function ReportGeneration() {
                               }`}
                             >
                               <td className="py-5 px-8 whitespace-nowrap">
-                                <span className="font-mono text-slate-900 text-sm font-semibold">
-                                  {getDisplayBarcode(r)}
-                                </span>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-slate-900 text-sm font-semibold">
+                                    {getDisplayBarcode(r)}
+                                  </span>
+                                  {r.isWalkIn && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-700 border border-blue-200 uppercase tracking-wide">
+                                      WALK-IN
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="py-5 px-6 whitespace-nowrap">
                                 <span className="font-semibold text-slate-900 block">
@@ -3940,6 +4314,16 @@ export default function ReportGeneration() {
                                   <span className="font-medium text-slate-800 block">
                                     {r.testPanel}
                                   </span>
+                                  {r.isCombined && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800 border border-blue-200 tracking-wide uppercase">
+                                      COMBINED ({r.testNames?.length || 2} TESTS)
+                                    </span>
+                                  )}
+                                  {r.pendingTests && r.pendingTests.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-amber-500 text-white tracking-wide uppercase">
+                                      WAITING ({r.pendingTests.length} PENDING)
+                                    </span>
+                                  )}
                                   {isOverdue && (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-extrabold bg-rose-600 text-white tracking-wide uppercase">
                                       OVERDUE
@@ -3985,7 +4369,20 @@ export default function ReportGeneration() {
                               )}
                             </td>
                             <td className="py-5 px-4 text-center whitespace-nowrap">
-                              {r.status === "REVIEWED" ? (
+                              {r.pendingTests && r.pendingTests.length > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenQualityCheck(r);
+                                  }}
+                                  className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg shadow-2xs transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5"
+                                  title={`Waiting for: ${r.pendingTests.join(", ")}`}
+                                >
+                                  <Clock className="w-3.5 h-3.5" />
+                                  <span>Waiting for Tests</span>
+                                </button>
+                              ) : r.status === "REVIEWED" ? (
                                 <button
                                   type="button"
                                   onClick={(e) => {

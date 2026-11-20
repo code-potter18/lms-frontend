@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   Clock,
   AlertTriangle,
+  Mail,
+  MessageSquare,
 } from "lucide-react";
 import { getUser, remove } from "@/utils/token";
 import { toast } from "@/hooks/use-toast";
@@ -45,6 +47,7 @@ export interface TransferItem {
   patientAgeGender?: string;
   patientAvatar?: string;
   patientEmail: string;
+  patientPhone?: string;
   doctorName: string;
   doctorEmail: string;
   testProfile: string;
@@ -248,7 +251,15 @@ export default function ReportTransfer() {
         );
       });
 
-      eligibleReports.forEach((rep) => {
+      const seenOrderIds = new Set<string>();
+      const dedupedReports = eligibleReports.filter((rep) => {
+        if (!rep.lab_order_id) return true;
+        if (seenOrderIds.has(rep.lab_order_id)) return false;
+        seenOrderIds.add(rep.lab_order_id);
+        return true;
+      });
+
+      dedupedReports.forEach((rep) => {
         const order = rep.lab_order;
         const patientId = order?.patient_history?.patient_id;
         if (!patientId) return;
@@ -266,14 +277,18 @@ export default function ReportTransfer() {
         const doctorName = doctor ? `Dr. ${doctor.first_name} ${doctor.last_name || ""}`.trim() : "Ordering Clinician";
         const doctorEmail = (doctor as any)?.email || "";
 
-        const orderItem = rep.lab_order?.lab_order_item?.[0];
-        const testProfile = orderItem?.lab_test_master?.test_name || "Laboratory Report";
+        const allItems = rep.lab_order?.lab_order_item || [];
+        const primaryItem = allItems[0];
+        const testNames = allItems.map((i: any) => i.lab_test_master?.test_name).filter(Boolean);
+        const testProfile = testNames.length > 0 ? testNames.join(", ") : (primaryItem?.lab_test_master?.test_name || "Laboratory Report");
 
+        const allBarcodes = allItems.map((i: any) => i.sample_collection?.[0]?.barcode || i.barcode).filter(Boolean);
         const sampleBarcode =
-          orderItem?.sample_collection?.[0]?.barcode ||
-          orderItem?.barcode ||
-          (orderItem?.remarks?.match(/Barcode:\s*([A-Za-z0-9_-]+)/i)?.[1]) ||
-          "—";
+          allBarcodes.length > 0
+            ? allBarcodes.join(", ")
+            : primaryItem?.sample_collection?.[0]?.barcode ||
+              primaryItem?.barcode ||
+              "—";
 
         const isPortalDelivered = Boolean(rep.delivered_datetime && /portal|doctor|emr|ward/i.test(rep.delivered_to || ""));
         const emailDeliveryStatus = String((rep as any).email_delivery_status || "PENDING");
@@ -302,7 +317,7 @@ export default function ReportTransfer() {
           ? new Date(rep.delivered_datetime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
           : "—";
 
-        const rawTargetDate = (orderItem as any)?.target_date || (order as any)?.target_date || (rep as any)?.target_date;
+        const rawTargetDate = (primaryItem as any)?.target_date || (order as any)?.target_date || (rep as any)?.target_date;
         const targetDateIso = normalizeToIsoDate(rawTargetDate) || undefined;
         const targetDate = formatTargetDate(rawTargetDate);
 
@@ -322,6 +337,11 @@ export default function ReportTransfer() {
             (patient as any)?.avatar ||
             undefined,
           patientEmail: patient?.patient_email || "",
+          patientPhone:
+            (patient as any)?.patient_primary_mobile ||
+            (patient as any)?.patient_alternate_mobile ||
+            (patient as any)?.mobile ||
+            "",
           doctorName,
           doctorEmail,
           testProfile,
@@ -332,7 +352,7 @@ export default function ReportTransfer() {
           ackDetails: emailDeliveryStatus === "SENT" ? "Patient email sent" : isPortalDelivered ? "Portal delivery recorded" : "Approved report pending email delivery",
           portalStatus: isPortalDelivered ? "DELIVERED" : "PENDING",
           emailDeliveryStatus,
-          collectedOn: formatReportDate((orderItem as any)?.created_at || order?.order_datetime),
+          collectedOn: formatReportDate((primaryItem as any)?.created_at || order?.order_datetime),
           reportedOn: formatReportDate(rep.generated_datetime || rep.created_at),
           clinicalRemarks: parsedMeta?.text || commentString || "",
           clinicalCorrelation: parsedMeta?.clinicalCorrelation || "",
@@ -340,7 +360,7 @@ export default function ReportTransfer() {
           targetDate,
           targetDateIso,
           transferTimestamp: (() => {
-            const tStr = rep.generated_datetime || rep.created_at || (orderItem as any)?.created_at || order?.order_datetime;
+            const tStr = rep.generated_datetime || rep.created_at || (primaryItem as any)?.created_at || order?.order_datetime;
             return tStr ? new Date(tStr).getTime() : Date.now();
           })(),
         });
@@ -390,8 +410,82 @@ export default function ReportTransfer() {
 
   // Forward Screen Recipient Controls
   const [sendToPatient, setSendToPatient] = useState(false);
-  const [sendToDoctor, setSendToDoctor] = useState(false);
   const [sendToEmail, setSendToEmail] = useState(true);
+  const [sendToWhatsApp, setSendToWhatsApp] = useState(false);
+  const [whatsAppMobileInput, setWhatsAppMobileInput] = useState("");
+  const [registeredMobile, setRegisteredMobile] = useState<string | null>(null);
+  const [whatsAppConsentConfirmed, setWhatsAppConsentConfirmed] = useState(false);
+  const [whatsAppLoading, setWhatsAppLoading] = useState(false);
+  const [whatsAppMobileDirty, setWhatsAppMobileDirty] = useState(false);
+  const whatsAppLoadRequestRef = useRef(0);
+
+  const isMobileNumberValid = (num: string): boolean => {
+    const clean = num.trim().replace(/[\s-]/g, "");
+    return /^\+?[0-9]{10,15}$/.test(clean);
+  };
+
+  const whatsAppMobileValid = useMemo(
+    () => isMobileNumberValid(whatsAppMobileInput),
+    [whatsAppMobileInput],
+  );
+  const showWhatsAppSave = whatsAppMobileDirty && whatsAppMobileValid;
+
+  const handleSaveWhatsAppMobile = () => {
+    const trimmed = whatsAppMobileInput.trim();
+    setRegisteredMobile(trimmed);
+    setWhatsAppMobileDirty(false);
+    if (selectedTransfer) {
+      setTransfers((prev) =>
+        prev.map((t) => (t.id === selectedTransfer.id ? { ...t, patientPhone: trimmed } : t)),
+      );
+      setSelectedTransfer((prev) => (prev ? { ...prev, patientPhone: trimmed } : prev));
+    }
+    toast({
+      title: "Mobile Number Updated",
+      description: "Patient mobile number updated for this report transfer session.",
+    });
+  };
+
+  const loadWhatsAppRecipient = useCallback(async (transfer: TransferItem) => {
+    const requestId = ++whatsAppLoadRequestRef.current;
+    const initialMobile = transfer.patientPhone || "";
+    setRegisteredMobile(initialMobile || null);
+    setWhatsAppMobileInput(initialMobile);
+    setWhatsAppMobileDirty(false);
+    setWhatsAppConsentConfirmed(false);
+
+    const pid = transfer.patientPid || transfer.patientId;
+    if (!pid) return;
+
+    try {
+      setWhatsAppLoading(true);
+      const res = await patientApi.getById(pid);
+      if (requestId !== whatsAppLoadRequestRef.current) return;
+      const patientData = res?.data?.data;
+      const resolvedMobile =
+        patientData?.patient_primary_mobile ||
+        patientData?.patient_alternate_mobile ||
+        (patientData as any)?.mobile ||
+        "";
+      if (resolvedMobile) {
+        setRegisteredMobile(resolvedMobile);
+        setWhatsAppMobileInput(resolvedMobile);
+        setTransfers((prev) =>
+          prev.map((item) => (item.id === transfer.id ? { ...item, patientPhone: resolvedMobile } : item)),
+        );
+        setSelectedTransfer((prev) =>
+          prev?.id === transfer.id ? { ...prev, patientPhone: resolvedMobile } : prev,
+        );
+      }
+    } catch {
+      // Fallback to initialMobile
+    } finally {
+      if (requestId === whatsAppLoadRequestRef.current) {
+        setWhatsAppLoading(false);
+      }
+    }
+  }, []);
+
   const [emailConsentConfirmed, setEmailConsentConfirmed] = useState(false);
   const [registeredEmail, setRegisteredEmail] = useState<string | null>(null);
   const [emailPatientId, setEmailPatientId] = useState<string | null>(null);
@@ -460,11 +554,13 @@ export default function ReportTransfer() {
   const handleOpenForward = (transfer: TransferItem) => {
     setSelectedTransfer(transfer);
     setSendToPatient(false);
-    setSendToDoctor(false);
     setSendToEmail(true);
+    setSendToWhatsApp(false);
     setEmailConsentConfirmed(false);
+    setWhatsAppConsentConfirmed(false);
     setViewMode("forward");
     void loadEmailRecipient(transfer);
+    void loadWhatsAppRecipient(transfer);
   };
 
   const handleOpenPreview = (
@@ -581,7 +677,7 @@ export default function ReportTransfer() {
       });
       return;
     }
-    if (!sendToPatient && !sendToDoctor && !sendToEmail) {
+    if (!sendToPatient && !sendToEmail && !sendToWhatsApp) {
       toast({
         title: "No Recipients Selected",
         description:
@@ -623,6 +719,38 @@ export default function ReportTransfer() {
 
     await fetchRealData();
     setViewMode("table");
+  };
+
+  const handleSendWhatsAppReport = () => {
+    if (!selectedTransfer) return;
+
+    if (!whatsAppConsentConfirmed) {
+      toast({
+        title: "WhatsApp Consent Required",
+        description:
+          "Please confirm that the patient has consented to receive this approved report through WhatsApp.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const trimmedMobile = whatsAppMobileInput.trim();
+    if (!trimmedMobile || !isMobileNumberValid(trimmedMobile)) {
+      toast({
+        title: "Valid Mobile Number Required",
+        description:
+          "Please enter a valid patient mobile number before sending via WhatsApp.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setSendToWhatsApp(true);
+
+    toast({
+      title: "WhatsApp Integration",
+      description: "WhatsApp integration is not configured yet.",
+    });
   };
 
   const handleResend = async (_id: string) => {
@@ -1348,34 +1476,7 @@ export default function ReportTransfer() {
                       </span>
                     </div>
 
-                    {/* Recipient 2: Doctor Portal */}
-                    <div className="bg-[#f8fafc] border border-gray-100 rounded-lg p-4 flex items-start justify-between">
-                      <div className="flex items-start gap-3.5">
-                        <input
-                          aria-label="Send to Doctor Portal"
-                          checked={sendToDoctor}
-                          onChange={(e) => setSendToDoctor(e.target.checked)}
-                          className="mt-1 h-4 w-4 rounded text-blue-600 focus:ring-blue-500 border-gray-300 cursor-pointer"
-                          type="checkbox"
-                        />
-                        <div>
-                          <h3 className="text-sm font-semibold text-gray-900">
-                            Doctor Portal
-                          </h3>
-                          <p className="text-xs text-gray-600 mt-1 font-normal">
-                            {selectedTransfer.doctorName}
-                          </p>
-                          <p className="text-xs text-gray-500 font-mono">
-                            {selectedTransfer.doctorEmail}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold tracking-wide bg-slate-100 text-slate-600">
-                        NOT SENT
-                      </span>
-                    </div>
-
-                    {/* Recipient 3: Patient Email */}
+                    {/* Recipient 2: Patient Email */}
                     <div className="bg-[#f8fafc] border border-gray-100 rounded-lg p-4">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-start gap-3.5">
@@ -1497,14 +1598,83 @@ export default function ReportTransfer() {
                       )}
                     </div>
 
+                    {/* Recipient 3: Patient WhatsApp */}
+                    <div className="bg-[#f8fafc] border border-gray-100 rounded-lg p-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3.5 flex-1">
+                          <input
+                            aria-label="Send to Patient WhatsApp"
+                            checked={sendToWhatsApp}
+                            onChange={(event) => setSendToWhatsApp(event.target.checked)}
+                            className="mt-1 h-4 w-4 rounded text-blue-600 focus:ring-blue-500 border-gray-300 cursor-pointer"
+                            type="checkbox"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <h3 className="text-sm font-semibold text-gray-900">Patient WhatsApp</h3>
+                            <label className="mt-1 block text-xs font-medium text-gray-700">
+                              <span className="sr-only">Patient WhatsApp</span>
+                              <input
+                                type="tel"
+                                maxLength={20}
+                                value={whatsAppMobileInput}
+                                onChange={(event) => {
+                                  setWhatsAppMobileInput(event.target.value);
+                                  setWhatsAppMobileDirty(true);
+                                  setWhatsAppConsentConfirmed(false);
+                                }}
+                                placeholder={
+                                  whatsAppLoading
+                                    ? "Loading registered mobile number..."
+                                    : "No registered mobile on file"
+                                }
+                                disabled={whatsAppLoading}
+                                className="w-full max-w-md rounded-md border border-gray-300 px-3 py-2 text-sm font-mono disabled:bg-gray-50 disabled:text-gray-500"
+                                autoComplete="tel"
+                              />
+                            </label>
+                            <p className="mt-1 text-xs text-gray-500">
+                              {whatsAppLoading
+                                ? "Loading the patient's registered mobile number..."
+                                : "Loaded automatically from this patient's record. Edit and save if a correction is needed."}
+                            </p>
+                            {!whatsAppMobileValid && whatsAppMobileInput.trim().length > 0 && (
+                              <p className="mt-1 text-xs text-rose-600 font-medium">
+                                Please enter a valid mobile number (e.g. +91 9876543210 or 10-digit number).
+                              </p>
+                            )}
+                            {showWhatsAppSave && (
+                              <button
+                                type="button"
+                                onClick={handleSaveWhatsAppMobile}
+                                disabled={!whatsAppMobileValid}
+                                className="mt-2 rounded-md bg-blue-700 px-3 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                Save Mobile
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <label className="mt-3 flex items-start gap-2 text-xs text-gray-600">
+                        <input
+                          aria-label="Confirm patient WhatsApp consent"
+                          checked={whatsAppConsentConfirmed}
+                          onChange={(event) => setWhatsAppConsentConfirmed(event.target.checked)}
+                          type="checkbox"
+                          className="mt-0.5 h-4 w-4 rounded text-blue-600 focus:ring-blue-500 border-gray-300 cursor-pointer"
+                        />
+                        <span>I confirm the patient has consented to receive this approved report through WhatsApp.</span>
+                      </label>
+                    </div>
+
                   </div>
                 </section>
                 {/* END: SendToCard */}
               </div>
 
-              {/* Action Button Area (Send Report) */}
+              {/* Action Button Area (Send Report via Email & Send Report via WhatsApp) */}
               <div
-                className="mt-8 flex justify-end items-center gap-3"
+                className="mt-8 flex flex-wrap justify-end items-center gap-3"
                 data-purpose="submit-container"
               >
                 <button
@@ -1519,21 +1689,19 @@ export default function ReportTransfer() {
                   onClick={handleSendReport}
                   disabled={isEmailSending || emailLoading}
                   className="inline-flex items-center justify-center gap-2 bg-[#4f46e5] hover:bg-[#4338ca] text-white font-medium text-sm px-6 py-2.5 rounded-lg shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
+                  title="Send approved PDF report to patient's registered email"
                 >
-                  <span>{isEmailSending ? "Sending..." : "Send Report"}</span>
-                  <svg
-                    className="w-4 h-4"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
+                  <Mail className="w-4 h-4" />
+                  <span>{isEmailSending ? "Sending Email..." : "Send Report via Email"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSendWhatsAppReport}
+                  className="inline-flex items-center justify-center gap-2 bg-[#16a34a] hover:bg-[#15803d] text-white font-medium text-sm px-6 py-2.5 rounded-lg shadow-sm transition-colors cursor-pointer"
+                  title="Send approved report via WhatsApp to patient's mobile"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  <span>Send Report via WhatsApp</span>
                 </button>
               </div>
             </div>

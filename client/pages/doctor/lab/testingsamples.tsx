@@ -1628,6 +1628,8 @@ export default function TestingSamples() {
           ...existingCompleted.filter((item: any) => item.id !== selectedSample.id),
           {
             id: selectedSample.id,
+            labOrderId: selectedSample.rawOrderItem?.lab_order_id || (selectedSample as any).labOrderId,
+            labOrderItemId: selectedSample.rawOrderItem?.lab_order_item_id || selectedSample.id,
             sampleId: selectedSample.sampleId,
             barcode: selectedSample.barcode,
             patientId: selectedSample.patientId,
@@ -1778,6 +1780,8 @@ export default function TestingSamples() {
           ...existingCompleted.filter((item: any) => item.id !== selectedSample.id),
           {
             id: selectedSample.id,
+            labOrderId: selectedSample.rawOrderItem?.lab_order_id || (selectedSample as any).labOrderId,
+            labOrderItemId: selectedSample.rawOrderItem?.lab_order_item_id || selectedSample.id,
             sampleId: selectedSample.sampleId,
             barcode: selectedSample.barcode,
             patientId: selectedSample.patientId,

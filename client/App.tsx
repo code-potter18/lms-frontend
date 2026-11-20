@@ -99,6 +99,13 @@ import AccessDenied from "./pages/AccessDenied";
 import DoctorAppointments from "./pages/doctor/AppointmentPage";
 import DashboardRedirect from "./pages/DashboardRedirect";
 import PatientDashboard from "./pages/PatientDashboard";
+import PatientLayout from "@/components/layout/PatientLayout";
+import PatientProfilePage from "./pages/patient/PatientProfile";
+import PatientLabTests from "./pages/patient/PatientLabTests";
+import PatientTestStatus from "./pages/patient/PatientTestStatus";
+import PatientReports from "./pages/patient/PatientReports";
+import PatientNotifications from "./pages/patient/PatientNotifications";
+import SetPassword from "./pages/auth/SetPassword";
 import DoctorLeave from "./pages/doctor/LeavePage";
 import DoctorSchedule from "./pages/doctor/MySchedulePage";
 import DoctorReviews from "./pages/doctor/ReviewPage";
@@ -590,6 +597,14 @@ const App = () => (
               path="/"
               element={<Login />}
             />
+            <Route
+              path="/login"
+              element={<Login />}
+            />
+            <Route
+              path="/set-password"
+              element={<SetPassword />}
+            />
 
             {/* ==================================================
                 ROLE-AWARE DASHBOARD
@@ -608,14 +623,26 @@ const App = () => (
               }
             />
 
+            {/* ==================================================
+                PATIENT PORTAL
+            ================================================== */}
+
             <Route
-              path="/patient/dashboard"
+              path="/patient"
               element={
                 <ProtectedRoute>
-                  <PatientDashboard />
+                  <PatientLayout />
                 </ProtectedRoute>
               }
-            />
+            >
+              <Route index element={<Navigate to="/patient/dashboard" replace />} />
+              <Route path="dashboard" element={<PatientDashboard />} />
+              <Route path="profile" element={<PatientProfilePage />} />
+              <Route path="lab-tests" element={<PatientLabTests />} />
+              <Route path="test-status" element={<PatientTestStatus />} />
+              <Route path="reports" element={<PatientReports />} />
+              <Route path="notifications" element={<PatientNotifications />} />
+            </Route>
 
             {/* ==================================================
                 LEGACY DOCTOR DASHBOARD URL

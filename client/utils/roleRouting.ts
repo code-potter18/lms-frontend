@@ -21,7 +21,7 @@ export function getRoleType(user: AuthRoleSource): string {
 export function getRoleDashboardPath(user: AuthRoleSource): string | null {
   switch (getRoleType(user)) {
     case "PATIENT":
-      return "/lab/dashboard";
+      return "/patient/dashboard";
     case "LAB_TECHNICIAN":
     case "PATHOLOGIST":
       return "/lab/dashboard";
