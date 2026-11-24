@@ -1385,10 +1385,11 @@ export default function PatientRegistrationForm({
         setReferralTypes((prev) => Array.from(new Set([...prev, customType])));
       }
 
+      const createdUsername = response.data.data?.user?.username;
       queryClient.invalidateQueries({ queryKey: ["patients"] });
       toast({
         title: "Patient added",
-        description: `${formData.patient_first_name} ${formData.patient_last_name} was added successfully.`,
+        description: `${formData.patient_first_name} ${formData.patient_last_name} was added successfully.${createdUsername ? ` Portal Username: ${createdUsername}` : ""}`,
       });
 
       setShowNotifyPopup(false);

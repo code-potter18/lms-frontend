@@ -329,7 +329,7 @@ export default function Login() {
               </label>
 
               <Link
-                to="/set-password"
+                to="/set-password?mode=reset"
                 className="text-xs font-bold leading-4 text-clinical-blue hover:underline"
               >
                 Forgot Password?
@@ -373,13 +373,16 @@ export default function Login() {
               </button>
             </div>
 
-            <div className="mt-4 pt-4 border-t border-slate-100 flex flex-col items-center gap-1.5 text-xs text-center">
-              <span className="text-slate-500">First time patient login?</span>
+            {/* First-Time Patient Activation Option */}
+            <div className="mt-2 pt-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-center gap-1.5 text-xs text-center">
+              <span className="font-medium text-clinical-body">
+                First-time patient?
+              </span>
               <Link
-                to="/set-password"
+                to="/set-password?mode=activate"
                 className="font-bold text-clinical-blue hover:underline"
               >
-                Set your password &amp; activate account
+                Set your password &amp; activate your account
               </Link>
             </div>
           </form>

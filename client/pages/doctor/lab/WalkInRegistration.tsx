@@ -107,6 +107,7 @@ export default function WalkInRegistration() {
   const [selectedPatient, setSelectedPatient] = useState<PatientSummary | null>(null);
   const [createdPatient, setCreatedPatient] = useState<{
     patientId: string;
+    username?: string;
     formSnapshot: string;
     summary: PatientSummary;
   } | null>(null);
@@ -297,6 +298,10 @@ export default function WalkInRegistration() {
         : createdPatient?.formSnapshot === patientSnapshot
           ? createdPatient.patientId
           : undefined;
+    let createdUsername: string | undefined =
+      createdPatient?.formSnapshot === patientSnapshot
+        ? createdPatient.username
+        : undefined;
     try {
       if (patientMode === "new" && !resolvedPatientId) {
         const duplicates = await findDuplicatePatients();
@@ -312,10 +317,7 @@ export default function WalkInRegistration() {
           return;
         }
 
-        const username = `walkin_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const response = await patientApi.create({
-          username,
-          password: crypto.randomUUID(),
           registration_source: "LAB_WALK_IN",
           first_name: patient.firstName.trim(),
           middle_name: patient.middleName.trim() || undefined,
@@ -342,6 +344,7 @@ export default function WalkInRegistration() {
           created_by: currentUser?.role || "LAB",
         });
         resolvedPatientId = response.data.data?.patient?.patient_id;
+        createdUsername = response.data.data?.user?.username;
         if (!response.data.success || !resolvedPatientId) {
           throw new Error(response.data.message || "The patient API did not return a patient ID.");
         }
@@ -355,6 +358,7 @@ export default function WalkInRegistration() {
         };
         setCreatedPatient({
           patientId: resolvedPatientId,
+          username: createdUsername,
           formSnapshot: patientSnapshot,
           summary,
         });
@@ -399,9 +403,10 @@ export default function WalkInRegistration() {
         return;
       }
 
+      const displayUsername = createdUsername || createdPatient?.username;
       toast({
         title: "Walk-in appointment created",
-        description: `${resolvedPatientId} · ${orderId} · ${selectedTests.length} test(s)`,
+        description: `Patient ID: ${resolvedPatientId}${displayUsername ? ` · Portal Username: ${displayUsername}` : ""} · Order: ${orderId} · ${selectedTests.length} test(s)`,
       });
       navigate("/lab/dashboard", { state: { createdOrderId: orderId } });
     } catch (error) {
@@ -412,7 +417,7 @@ export default function WalkInRegistration() {
             ? "Patient saved; order creation failed"
             : "Registration failed",
         description: resolvedPatientId && !orderId
-          ? `Patient ${resolvedPatientId} remains saved. Retry to create the lab order without registering the patient again. ${error instanceof Error ? error.message : "Please try again."}`
+          ? `Patient ${resolvedPatientId}${createdUsername || createdPatient?.username ? ` (Portal Username: ${createdUsername || createdPatient?.username})` : ""} remains saved. Retry to create the lab order without registering the patient again. ${error instanceof Error ? error.message : "Please try again."}`
           : error instanceof Error ? error.message : "Please try again.",
         variant: "destructive",
       });
@@ -735,7 +740,7 @@ export default function WalkInRegistration() {
 
             {createdPatient?.formSnapshot === patientSnapshot && patientMode === "new" && (
               <p className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
-                Patient {createdPatient.patientId} has been registered. If order creation failed, retrying will reuse this record.
+                Patient {createdPatient.patientId} has been registered{createdPatient.username ? ` with Portal Username: ${createdPatient.username}` : ""}. If order creation failed, retrying will reuse this record.
               </p>
             )}
 

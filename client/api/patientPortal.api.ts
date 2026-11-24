@@ -183,14 +183,19 @@ export const patientPortalApi = {
     return res.data;
   },
 
-  requestPasswordSetup: async (identifier: string) => {
+  requestPasswordSetup: async (identifier: string, mode?: string) => {
     const res = await API.post<{
       success: boolean;
       message: string;
+      isAlreadyActive?: boolean;
       emailMasked?: string | null;
       patientId?: string;
-      devToken?: string;
-    }>("/auth/patient/setup-password-request", { identifier });
+    }>("/auth/patient/setup-password-request", { identifier, mode });
+    return res.data;
+  },
+
+  verifyToken: async (data: { identifier: string; token: string }) => {
+    const res = await API.post<{ success: boolean; message: string }>("/auth/patient/verify-token", data);
     return res.data;
   },
 

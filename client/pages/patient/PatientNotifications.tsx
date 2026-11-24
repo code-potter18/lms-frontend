@@ -2,11 +2,11 @@ import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Bell,
-  CheckCircle2,
-  Clock,
   FlaskConical,
-  FileText,
+  MailCheck,
   AlertCircle,
+  UserCheck,
+  KeyRound,
   Loader2,
   Check,
 } from "lucide-react";
@@ -62,16 +62,50 @@ export default function PatientNotifications() {
 
   const getEventIcon = (eventType: string) => {
     const et = (eventType || "").toUpperCase();
-    if (et.includes("REPORT")) {
-      return <FileText size={18} className="text-purple-600" />;
-    }
-    if (et.includes("VERIF") || et.includes("COMPLETE")) {
-      return <CheckCircle2 size={18} className="text-emerald-600" />;
-    }
-    if (et.includes("TESTING")) {
+    if (et.includes("LAB_ORDER") || et.includes("ORDER")) {
       return <FlaskConical size={18} className="text-[#00488D]" />;
     }
-    return <Clock size={18} className="text-amber-600" />;
+    if (et.includes("EMAIL_SENT") || (et.includes("EMAIL") && et.includes("SENT"))) {
+      return <MailCheck size={18} className="text-emerald-600" />;
+    }
+    if (et.includes("EMAIL_FAILED") || et.includes("FAIL")) {
+      return <AlertCircle size={18} className="text-rose-600" />;
+    }
+    if (et.includes("PROFILE")) {
+      return <UserCheck size={18} className="text-indigo-600" />;
+    }
+    if (et.includes("PASSWORD") || et.includes("PWD")) {
+      return <KeyRound size={18} className="text-amber-600" />;
+    }
+    return <Bell size={18} className="text-slate-500" />;
+  };
+
+  const handleNavigateToEvent = (eventType: string) => {
+    const et = (eventType || "").toUpperCase();
+    if (et.includes("LAB_ORDER") || et.includes("ORDER")) {
+      navigate("/patient/lab-tests");
+    } else if (et.includes("REPORT") || et.includes("EMAIL")) {
+      navigate("/patient/reports");
+    } else {
+      navigate("/patient/dashboard");
+    }
+  };
+
+  const getActionLabel = (eventType: string) => {
+    const et = (eventType || "").toUpperCase();
+    if (et.includes("LAB_ORDER") || et.includes("ORDER")) {
+      return "View Lab Tests \u2192";
+    }
+    if (et.includes("REPORT") || et.includes("EMAIL")) {
+      return "View Reports \u2192";
+    }
+    if (et.includes("PROFILE")) {
+      return "Account Overview \u2192";
+    }
+    if (et.includes("PASSWORD")) {
+      return "Security & Account \u2192";
+    }
+    return "View Details \u2192";
   };
 
   const filtered =
@@ -84,7 +118,7 @@ export default function PatientNotifications() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Notifications</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Real-time activity logs, diagnostic milestones, and report readiness alerts.
+            Real-time updates regarding your lab orders, report emails, profile, and account security.
           </p>
         </div>
 
@@ -138,7 +172,7 @@ export default function PatientNotifications() {
             {activeTab === "unread" ? "No unread notifications" : "No notifications yet"}
           </h3>
           <p className="text-xs text-slate-400 mt-1">
-            Activity and status alerts will appear here as your lab order progresses.
+            Updates will appear here when lab orders are created, report emails are dispatched, or account changes occur.
           </p>
         </div>
       ) : (
@@ -174,23 +208,13 @@ export default function PatientNotifications() {
                 </p>
 
                 <div className="mt-3 flex items-center gap-3">
-                  {item.event_type?.toUpperCase().includes("REPORT") ? (
-                    <button
-                      type="button"
-                      onClick={() => navigate("/patient/reports")}
-                      className="text-xs font-semibold text-[#00488D] hover:underline"
-                    >
-                      View Report &rarr;
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => navigate("/patient/test-status")}
-                      className="text-xs font-semibold text-[#00488D] hover:underline"
-                    >
-                      Track Status &rarr;
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleNavigateToEvent(item.event_type)}
+                    className="text-xs font-semibold text-[#00488D] hover:underline"
+                  >
+                    {getActionLabel(item.event_type)}
+                  </button>
 
                   {!item.is_read && (
                     <button

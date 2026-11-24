@@ -90,6 +90,11 @@ function getCreatableRoles(callerRole: string): BackendRoleType[] {
   if (role === "ADMIN") {
     return ["DOCTOR"]; // Actually only PATIENT but PATIENT is not in VALID_BACKEND_ROLES yet
   }
+
+  // LAB_TECHNICIAN - can create STAFF and LAB_TECHNICIAN
+  if (role === "LAB_TECHNICIAN") {
+    return ["STAFF", "LAB_TECHNICIAN"];
+  }
   
   return [];
 }
@@ -491,6 +496,7 @@ export default function AddEmployee() {
   const callerBranchId = currentUser?.branch_id || "";
   const isBranchAdmin = callerRole === "BRANCH_ADMIN";
   const isStaffAdmin = callerRole === "ADMIN";
+  const isLabTechnician = callerRole === "LAB_TECHNICIAN";
   const isTopLevelAdmin = callerRole === "HEAD_ADMIN" || callerRole === "SUPER_ADMIN";
   const canAssignDoctorGlobally = isTopLevelAdmin || can("doctor.assign_global");
 
@@ -588,19 +594,21 @@ export default function AddEmployee() {
         const normalizedRole = roleParam
           ? (toBackendRole(roleParam) as BackendRoleType)
           : null;
-        if (normalizedRole && filteredRoles.includes(toDisplayRole(normalizedRole)))
-          setFormData((p) => ({ ...p, roleType: normalizedRole }));
+        const defaultRole = normalizedRole && filteredRoles.includes(toDisplayRole(normalizedRole))
+          ? normalizedRole
+          : (filteredRoles.includes(toDisplayRole(emptyFormData.roleType))
+              ? emptyFormData.roleType
+              : (creatableRoles[0] || emptyFormData.roleType));
+
+        setFormData((p) => ({ ...p, roleType: defaultRole }));
 
         setOriginalFormData({
           ...emptyFormData,
-          roleType:
-            normalizedRole && filteredRoles.includes(toDisplayRole(normalizedRole))
-              ? normalizedRole
-              : emptyFormData.roleType,
+          roleType: defaultRole,
         });
       })
       .catch(() => {});
-  }, [searchParams, callerRole, callerBranchId, isBranchAdmin, isStaffAdmin, isEditMode]);
+  }, [searchParams, callerRole, callerBranchId, isBranchAdmin, isStaffAdmin, isLabTechnician, isEditMode]);
 
   useEffect(() => {
     setIndianStates(CSState.getStatesOfCountry("IN"));
@@ -1195,9 +1203,9 @@ export default function AddEmployee() {
         initialScheduleRef.current !== null &&
         scheduleSignature(schedule) === scheduleSignature(initialScheduleRef.current);
 
-      // For BRANCH_ADMIN and STAFF_ADMIN creating non-DOCTOR roles, force branch to their assigned branch
-      const effectiveBranchIds = (isBranchAdmin || isStaffAdmin) && formData.roleType !== "DOCTOR" && !isEditMode
-        ? (callerBranchId ? [callerBranchId] : [])
+      // For BRANCH_ADMIN, STAFF_ADMIN, and LAB_TECHNICIAN creating non-DOCTOR roles, force branch to their assigned branch
+      const effectiveBranchIds = (isBranchAdmin || isStaffAdmin || isLabTechnician) && formData.roleType !== "DOCTOR" && !isEditMode
+        ? (callerBranchId ? [callerBranchId] : formData.branchIds)
         : formData.branchIds;
 
       const sharedFields = {
@@ -1405,8 +1413,8 @@ export default function AddEmployee() {
 
     // A Branch Admin can be edited down to "no branch" (unassigned) — every
     // other case, including creating a Branch Admin, still needs a branch.
-    // For BRANCH_ADMIN and STAFF_ADMIN creating non-DOCTOR roles, branch is auto-set
-    const isBranchOrStaffAdminNonDoctor = (isBranchAdmin || isStaffAdmin) && formData.roleType !== "DOCTOR" && !isEditMode;
+    // For BRANCH_ADMIN, STAFF_ADMIN, and LAB_TECHNICIAN creating non-DOCTOR roles, branch is auto-set
+    const isBranchOrStaffAdminNonDoctor = (isBranchAdmin || isStaffAdmin || isLabTechnician) && formData.roleType !== "DOCTOR" && !isEditMode;
     const branchRequired = !(isEditMode && formData.roleType === "BRANCH_ADMIN") && !isBranchOrStaffAdminNonDoctor;
     if (branchRequired && formData.branchIds.length === 0) {
       toast({
@@ -1589,6 +1597,10 @@ export default function AddEmployee() {
   const handleBack = () => {
     if (isDirty) {
       setShowLeaveConfirm(true);
+      return;
+    }
+    if (isLabTechnician && window.history.length <= 1) {
+      navigate("/lab/dashboard");
       return;
     }
     navigate(-1);

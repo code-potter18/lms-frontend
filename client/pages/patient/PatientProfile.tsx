@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   User,
   Mail,
@@ -11,11 +12,13 @@ import {
   Loader2,
   Building2,
   ShieldCheck,
+  ArrowLeft,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { patientPortalApi, PatientProfile } from "@/api/patientPortal.api";
 
 export default function PatientProfilePage() {
+  const navigate = useNavigate();
   const [profile, setProfile] = useState<PatientProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -90,6 +93,7 @@ export default function PatientProfilePage() {
         emergency_contact_name: formData.emergency_contact_name,
         emergency_contact_relation: formData.emergency_contact_relation,
         emergency_contact_number: formData.emergency_contact_number,
+        operation_id: `OP_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       };
 
       const res = await patientPortalApi.updateProfile(payload);
@@ -115,11 +119,22 @@ export default function PatientProfilePage() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">My Profile</h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Review your registered clinical demographics and manage your authorized contact information.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">My Profile</h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Review your registered clinical demographics and manage your authorized contact information.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => navigate("/patient/dashboard")}
+          className="self-start sm:self-auto text-xs text-slate-600 gap-1.5"
+        >
+          <ArrowLeft size={14} /> Back to Dashboard
+        </Button>
       </div>
 
       {successMessage && (

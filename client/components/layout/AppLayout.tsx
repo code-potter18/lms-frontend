@@ -190,8 +190,11 @@ export function AppLayout({ children }: { children?: React.ReactNode }) {
     { label: "Ward & Bed Master", to: "/ipd/beds" },
   ];
 
+  const isLabTechnician = String(userData.role || "").toUpperCase() === "LAB_TECHNICIAN";
+  const dashboardPath = isLabTechnician ? "/lab/dashboard" : "/dashboard";
+
   const navItems = [
-    { label: "Dashboard", to: "/dashboard" },
+    { label: "Dashboard", to: dashboardPath },
     { label: "Staff", to: "/staff", permission: "employee.read" },
     // Doctor's own sub-pages (view profile, day view) live under /doctor/...
     // and should keep this item highlighted, unlike the other sections.
@@ -329,7 +332,7 @@ export function AppLayout({ children }: { children?: React.ReactNode }) {
         >
           {/* LOGO */}
           <div className="pb-6">
-            <Link to="/dashboard" className="block focus:outline-none">
+            <Link to={dashboardPath} className="block focus:outline-none">
               <Logo className="w-full max-w-[175px] h-auto" iconPosition="left" />
             </Link>
           </div>

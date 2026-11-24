@@ -5,8 +5,8 @@ import API from "./axios";
 // names. The "patient_" prefix only exists on the patient_bio_data DB
 // columns; the service maps these plain names onto those columns itself.
 export interface CreatePatientPayload {
-  username: string;
-  password: string;
+  username?: string;
+  password?: string;
   first_name: string;
   middle_name?: string;
   last_name?: string;
@@ -183,6 +183,11 @@ export const patientApi = {
           patient_first_name: string;
           patient_middle_name: string | null;
           patient_last_name: string | null;
+        };
+        user?: {
+          user_id: string;
+          username: string;
+          user_status: string | number;
         };
       };
     }>("/patients/create", data),

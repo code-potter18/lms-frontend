@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import {
   LayoutDashboard,
-  User,
   FlaskConical,
   Activity,
   FileText,
@@ -31,11 +30,6 @@ const PatientSidebar: React.FC<PatientSidebarProps> = ({
       name: "Dashboard",
       path: "/patient/dashboard",
       icon: LayoutDashboard,
-    },
-    {
-      name: "My Profile",
-      path: "/patient/profile",
-      icon: User,
     },
     {
       name: "My Lab Tests",

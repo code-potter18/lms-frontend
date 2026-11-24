@@ -237,7 +237,7 @@ export default function LabNav({ activeTab, onTabChange }: LabNavProps) {
       positionClassName="bottom-6 right-4 sm:right-6"
       menuItemsOverride={[
         { key: "patient", label: "Add Patient", icon: UserRound, to: "/lab/walk-in" },
-        { key: "staff", label: "Add Staff", icon: Users },
+        { key: "staff", label: "Add Staff", icon: Users, to: "/staff/add?role=STAFF" },
       ]}
     />
     </>
