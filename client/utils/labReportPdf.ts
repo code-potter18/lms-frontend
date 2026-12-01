@@ -796,23 +796,23 @@ export function generateLabReportPdf(options: LabReportPdfOptions): {
   const pageHeight = doc.internal.pageSize.getHeight();
 
   /* ========================================================================= */
-  /* 1. Header: Clinical Precision Diagnostics (Centered)                     */
+  /* 1. Header: NexaLab (Centered)                                            */
   /* ========================================================================= */
   doc.setFont("helvetica", "bold");
   doc.setFontSize(19);
   doc.setTextColor(0, 0, 0);
-  doc.text("CLINICAL PRECISION DIAGNOSTICS", pageWidth / 2, 45, { align: "center" });
+  doc.text("NEXALAB", pageWidth / 2, 45, { align: "center" });
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8.5);
   doc.setTextColor(31, 41, 55); // gray-800
-  doc.text("EXCELLENCE IN MEDICAL TESTING & RESEARCH", pageWidth / 2, 58, { align: "center" });
+  doc.text("PRECISION IN EVERY RESULT.", pageWidth / 2, 58, { align: "center" });
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(75, 85, 99); // gray-600
   doc.text(
-    "123 Medical Plaza, Health District, NY 10001 | Ph: +1 (555) 012-3456 | Web: www.clinicalprecision.com",
+    "NexaLab Laboratory Management System",
     pageWidth / 2,
     70,
     { align: "center" }

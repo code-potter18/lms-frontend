@@ -2393,13 +2393,13 @@ export default function ReportGeneration() {
               {/* BEGIN: ReportHeader */}
               <header className="text-center pt-2">
                 <h2 className="text-2xl lg:text-[26px] font-black tracking-wider text-black uppercase">
-                  CLINICAL PRECISION DIAGNOSTICS
+                  NEXALAB
                 </h2>
                 <p className="text-[11px] font-semibold tracking-widest text-gray-800 uppercase mt-1">
-                  EXCELLENCE IN MEDICAL TESTING &amp; RESEARCH
+                  PRECISION IN EVERY RESULT.
                 </p>
                 <p className="text-[11px] text-gray-600 mt-1 font-normal">
-                  123 Medical Plaza, Health District, NY 10001 | Ph: +1 (555) 012-3456 | Web: www.clinicalprecision.com
+                  NexaLab Laboratory Management System
                 </p>
                 {/* Horizontal Thick Bar Separator */}
                 <div className="w-full h-[2.5px] bg-black mt-3 mb-6" />

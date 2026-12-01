@@ -1,5 +1,5 @@
 import { Loader2 } from "lucide-react";
-import { Logo, OncoNexaEmblem } from "@/components/hms/Logo";
+import { Logo, NexaLabEmblem } from "@/components/hms/Logo";
 
 export function LoadingScreen({ message = "Loading dashboard..." }: { message?: string }) {
   return (
@@ -8,7 +8,7 @@ export function LoadingScreen({ message = "Loading dashboard..." }: { message?: 
         <div className="flex w-full max-w-sm flex-col items-center gap-6 text-center">
           <div className="flex flex-col items-center gap-2">
             <div className="flex h-[70px] w-[70px] items-center justify-center rounded-2xl border border-[#E5E7EB] bg-white shadow-[0_8px_24px_rgba(0,72,141,0.08)]">
-              <OncoNexaEmblem
+              <NexaLabEmblem
                 size={54}
                 className="h-[54px] w-[54px] drop-shadow-sm"
               />

@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import API, { getActiveBranchId } from "../../../api/axios";
 import { encounterApi, type EncounterRecord } from "../../../api/encounter.api";
 import { getUser } from "../../../utils/token";
@@ -2810,7 +2810,7 @@ const HistoryTab: React.FC<{
         <footer className="bg-white border-t border-gray-200 mt-auto">
           <div className="max-w-[1400px] mx-auto px-6 py-6 flex flex-col md:flex-row justify-between items-center text-[10px] text-gray-500">
             <div className="mb-4 md:mb-0">
-              © 2026 Hospital Management System. All rights reserved.
+              © 2026 NexaLab Laboratory Management System. All rights reserved.
             </div>
 
             <div className="flex gap-6">

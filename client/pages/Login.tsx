@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate, Link } from "react-router-dom";
+import { FlaskConical, ScanLine, ShieldCheck, FileCheck2 } from "lucide-react";
 import { login } from "../api/auth.api";
 import { toast } from "@/hooks/use-toast";
 import ElasticPulse from "@/components/ui/Elasticpulse";
@@ -388,72 +389,91 @@ export default function Login() {
           </form>
         </div>
 
-        {/* Right Panel */}
-        <div className="hidden md:flex flex-col flex-1 relative overflow-hidden min-h-[500px] bg-clinical-blue-mid rounded-r-xl">
+        {/* Right Panel — Balanced Light-Dark Diagnostic Lab Design */}
+        <div className="hidden md:flex flex-col flex-1 relative overflow-hidden min-h-[540px] bg-[#0F294A] rounded-r-xl">
+          <div className="absolute inset-0 bg-cover bg-center bg-[url('/lab-login-bg.jpg')] scale-105" />
 
-          <div className="absolute inset-0 bg-cover bg-center bg-[url('https://api.builder.io/api/v1/image/assets/TEMP/dece4f5090fd507e2497a4bba6b015b28dc29434?width=1022')]" />
+          {/* Balanced Light-Dark Navy & Teal Overlay so lab equipment stays visible while text remains crisp */}
+          <div className="absolute inset-0 bg-gradient-to-br from-[#0B2545]/75 via-[#0E3A66]/62 to-[#008C7E]/52" />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#081C38]/80 via-transparent to-[#0B2545]/35" />
 
-          <div className="absolute inset-0 bg-gradient-to-br from-clinical-blue via-clinical-blue-mid/80 to-clinical-blue-mid/0" />
-
-          <div className="relative z-10 flex flex-col justify-center gap-5 p-8 h-full">
-
-            <div className="flex flex-col gap-4 p-6 rounded-lg border border-white/10 bg-white/[0.16] backdrop-blur-xl">
-
-              <div className="w-fit p-[10px] rounded-[4px] bg-white/20 backdrop-blur-md">
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 18 18"
-                  fill="none"
-                  xmlns="http://www.w3.org/2000/svg"
-                >
-<path
-                    d="M4 14H6V9H4V14ZM12 14H14V4H12V14ZM8 14H10V11H8V14ZM8 9H10V7H8V9ZM2 18C1.45 18 0.979167 17.8042 0.5875 17.4125C0.195833 17.0208 0 16.55 0 16V2C0 1.45 0.195833 0.979167 0.5875 0.5875C0.979167 0.195833 1.45 0 2 0H16C16.55 0 17.0208 0.195833 17.4125 0.5875C17.8042 0.979167 18 1.45 18 2V16C18 16.55 17.8042 17.0208 17.4125 17.4125C17.0208 17.8042 16.55 18 16 18H2Z"
-                    fill="white"
-                  />
-                </svg>
-              </div>
-
-              <div className="flex flex-col gap-1">
-                <h2 className="text-xl font-bold leading-7 tracking-[-0.5px] text-white">
-                  Precision Administration
-                </h2>
-
-                <p className="text-sm font-medium text-clinical-blue-light leading-[22.75px]">
-                  High-fidelity data visualization and editorial clarity for
-                  modern healthcare management.
-                </p>
-              </div>
+          <div className="relative z-10 flex flex-col justify-between gap-6 p-9 h-full">
+            <div className="inline-flex w-fit items-center gap-2 rounded-full border border-white/25 bg-white/15 px-3.5 py-1.5 backdrop-blur-md">
+              <span className="h-2 w-2 rounded-full bg-[#2dd4bf]" />
+              <span className="text-[11px] font-bold tracking-[0.14em] uppercase text-white">
+                NexaLab Diagnostics
+              </span>
             </div>
 
-            <div className="flex flex-col gap-4 p-6 rounded-lg border border-white/10 bg-white/[0.16] backdrop-blur-xl">
+            <div className="flex flex-col gap-3">
+              <h2 className="text-[28px] font-bold leading-tight tracking-[-0.6px] text-white drop-shadow-sm">
+                Advanced Diagnostics.
+                <br />
+                Trusted Results.
+              </h2>
 
-              <div className="w-fit p-[10px] rounded-[4px] bg-white/20 backdrop-blur-md">
-                <svg
-                  width="20"
-                  height="20"
-                  viewBox="0 0 20 20"
-                  fill="none"
-                  xmlns="http://www.w3.org/2000/svg"
-                >
-                  <path
-                    d="M2 20C1.45 20 0.979167 19.8042 0.5875 19.4125C0.195833 19.0208 0 18.55 0 18V6C0 5.45 0.195833 4.97917 0.5875 4.5875C0.979167 4.19583 1.45 4 2 4H6V2C6 1.45 6.19583 0.979167 6.5875 0.5875C6.97917 0.195833 7.45 0 8 0H12C12.55 0 13.0208 0.195833 13.4125 0.5875C13.8042 0.979167 14 1.45 14 2V4H18C18.55 4 19.0208 4.195833 19.4125 4.5875C19.8042 4.97917 20 5.45 20 6V18C20 18.55 19.8042 19.0208 19.4125 19.4125C19.0208 19.8042 18.55 20 18 20H2ZM2 18H18V6H2V18ZM8 4H12V2H8V4ZM9 13V16H11V13H14V11H11V8H9V11H6V13H9Z"
-                    fill="white"
-                  />
-                </svg>
+              <p className="text-sm font-medium text-white/90 leading-relaxed max-w-md drop-shadow-sm">
+                Streamlining laboratory operations from patient registration to
+                verified diagnostic reports.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3.5">
+              <div className="flex items-start gap-3 p-4 rounded-xl border border-white/20 bg-[#0B2545]/45 backdrop-blur-md shadow-sm">
+                <div className="p-2 rounded-lg bg-[#00baa3]/30 border border-[#2dd4bf]/35 text-white shrink-0">
+                  <FlaskConical className="w-4 h-4" />
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <h3 className="text-sm font-bold text-white leading-snug">
+                    Smart Lab Workflow
+                  </h3>
+                  <p className="text-xs text-white/80 leading-relaxed">
+                    Guided intake to verification
+                  </p>
+                </div>
               </div>
 
-              <div className="flex flex-col gap-1">
-                <h2 className="text-xl font-bold leading-7 tracking-[-0.5px] text-white">
-                  Empowering Clinical Excellence
-                </h2>
-
-                <p className="text-sm font-medium text-clinical-blue-light leading-[22.75px]">
-                  High-fidelity data visualization and editorial clarity for
-                  modern healthcare management.
-                </p>
+              <div className="flex items-start gap-3 p-4 rounded-xl border border-white/20 bg-[#0B2545]/45 backdrop-blur-md shadow-sm">
+                <div className="p-2 rounded-lg bg-[#00baa3]/30 border border-[#2dd4bf]/35 text-white shrink-0">
+                  <ScanLine className="w-4 h-4" />
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <h3 className="text-sm font-bold text-white leading-snug">
+                    Sample Tracking
+                  </h3>
+                  <p className="text-xs text-white/80 leading-relaxed">
+                    Real-time specimen traceability
+                  </p>
+                </div>
               </div>
 
+              <div className="flex items-start gap-3 p-4 rounded-xl border border-white/20 bg-[#0B2545]/45 backdrop-blur-md shadow-sm">
+                <div className="p-2 rounded-lg bg-[#00baa3]/30 border border-[#2dd4bf]/35 text-white shrink-0">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <h3 className="text-sm font-bold text-white leading-snug">
+                    Accurate Results
+                  </h3>
+                  <p className="text-xs text-white/80 leading-relaxed">
+                    Validated reference ranges
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-3 p-4 rounded-xl border border-white/20 bg-[#0B2545]/45 backdrop-blur-md shadow-sm">
+                <div className="p-2 rounded-lg bg-[#00baa3]/30 border border-[#2dd4bf]/35 text-white shrink-0">
+                  <FileCheck2 className="w-4 h-4" />
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <h3 className="text-sm font-bold text-white leading-snug">
+                    Digital Reports
+                  </h3>
+                  <p className="text-xs text-white/80 leading-relaxed">
+                    Instant PDF &amp; portal delivery
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
         </div>

@@ -16,18 +16,18 @@
         fill: #5b758a;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
         font-weight: 700;
-        font-size: 26.5px;
-        letter-spacing: 0.33em;
+        font-size: 21.5px;
+        letter-spacing: 0.25em;
       }
     </style>
   </defs>
 
-  <!-- Main Wordmark: OncoNexa -->
+  <!-- Main Wordmark: NexaLab -->
   <text x="35" y="125" class="wordmark">
-    <tspan class="brand-navy">Onco</tspan><tspan class="brand-teal">Nexa</tspan>
+    <tspan class="brand-navy">Nexa</tspan><tspan class="brand-teal">Lab</tspan>
   </text>
 
-  <!-- Subtitle Tagline: PRECISION ONCOLOGY EMR -->
-  <text x="40" y="174" class="tagline">PRECISION ONCOLOGY EMR</text>
+  <!-- Subtitle Tagline: PRECISION IN EVERY RESULT. -->
+  <text x="40" y="174" class="tagline">PRECISION IN EVERY RESULT.</text>
 </svg>
 
